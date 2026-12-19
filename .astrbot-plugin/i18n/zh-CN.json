@@ -1,0 +1,15 @@
+{
+  "metadata": {
+    "display_name": "B站学习助手"
+  },
+  "pages": {
+    "panel": {
+      "title": "B站学习"
+    }
+  },
+  "views": {
+    "panel": {
+      "title": "B站学习"
+    }
+  }
+}
