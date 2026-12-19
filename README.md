@@ -91,11 +91,11 @@ AstrBot Cloud 的版本可能晚于 GitHub Releases；如果版本不一致，�
 
 | 配置 | 默认值 | 说明 |
 |---|---|---|
-| `runs_per_day` | `2` | 每天最多学习的视频数 |
-| `time_windows` | `15:00-16:30,20:30-22:00` | 学习时段 |
-| `min_gap_minutes` | `120` | 两轮学习的最短间隔（分钟） |
+| `runs_per_day` | `8` | 每天最多学习的视频数 |
+| `time_windows` | `12:30-22:00` | 学习时段 |
+| `min_gap_minutes` | `30` | 两轮学习的最短间隔（分钟） |
 | `quiet_hours` | `23:30-08:00` | 免打扰时段 |
-| `min_video_minutes` / `max_video_minutes` | `2` / `30` | 视频时长范围（分钟） |
+| `min_video_minutes` / `max_video_minutes` | `5` / `30` | 视频时长范围（分钟） |
 | `daily_token_budget` | `150000` | 每日 token 预算 |
 
 ### 选题与找视频

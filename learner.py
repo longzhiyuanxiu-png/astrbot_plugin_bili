@@ -386,8 +386,8 @@ class Learner:
         seen = set(self.state.get("seen") or [])
         rejected = set(self.state.get("rejected") or [])
         deleted = set(self.state.get("deleted_bvids") or [])
-        min_sec = int(self.config.get("min_video_minutes", 3) or 0) * 60
-        max_sec = int(self.config.get("max_video_minutes", 25) or 0) * 60
+        min_sec = int(self.config.get("min_video_minutes", 5) or 0) * 60
+        max_sec = int(self.config.get("max_video_minutes", 30) or 0) * 60
         dur_code = self._duration_code(min_sec, max_sec)
         min_play = int(self.config.get("min_play", 0) or 0)
         now = time.time()

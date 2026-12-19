@@ -552,11 +552,11 @@ class BiliLearningPlugin(Star):
                 return info
             day_key = now.strftime("%Y-%m-%d")
             day = (self.state.get("plan") or {}).get(day_key) or {}
-            runs_per_day = int(self.config.get("runs_per_day", 2) or 2)
+            runs_per_day = int(self.config.get("runs_per_day", 8) or 8)
             if int(day.get("runs", 0) or 0) >= runs_per_day:
                 info["state"] = "done"
                 return info
-            min_gap = int(self.config.get("min_gap_minutes", 45) or 0)
+            min_gap = int(self.config.get("min_gap_minutes", 30) or 0)
             last_ts = float(self.state.get("last_run_ts", 0) or 0)
             gap_at = (last_ts + min_gap * 60 + 30) if (min_gap and last_ts) else 0.0
             now_ts = time.time()
@@ -2288,9 +2288,9 @@ class BiliLearningPlugin(Star):
         elif paused:
             lines.append("自动学习：已暂停（/bili 继续 恢复）")
         else:
-            windows = self.config.get("time_windows", "15:00-16:30,20:30-22:00")
+            windows = self.config.get("time_windows", "12:30-22:00")
             lines.append(
-                f"自动学习：开 · 每天 {self.config.get('runs_per_day', 2)} 次 · {windows}"
+                f"自动学习：开 · 每天 {self.config.get('runs_per_day', 8)} 次 · {windows}"
             )
         usage = self._usage_today()
         budget = int(self.config.get("daily_token_budget", 150000) or 0)
@@ -3476,7 +3476,7 @@ class BiliLearningPlugin(Star):
         """今天是不是已经收工：配额用完，或者今天的时段全过了。"""
         day = (self.state.get("plan") or {}).get(now.strftime("%Y-%m-%d")) or {}
         runs_today = int(day.get("runs", 0) or 0)
-        runs_per_day = int(self.config.get("runs_per_day", 2) or 2)
+        runs_per_day = int(self.config.get("runs_per_day", 8) or 8)
         if runs_today <= 0:
             # 今天还没开过工（常见于刚过零点），不算收工，别给新的一天发空报表
             return False
@@ -4605,7 +4605,7 @@ class BiliLearningPlugin(Star):
     # 以下是定时学习相关的方法
 
     def _windows(self) -> List[Tuple[datetime, datetime]]:
-        raw = self.config.get("time_windows", "15:00-16:30,20:30-22:00")
+        raw = self.config.get("time_windows", "12:30-22:00")
         if isinstance(raw, list):
             raw = ",".join(str(x) for x in raw)
         now = datetime.now()
@@ -4802,9 +4802,9 @@ class BiliLearningPlugin(Star):
         budget = int(self.config.get("daily_token_budget", 150000) or 0)
         if budget and int(self._usage_today().get("tokens", 0)) >= budget:
             return
-        runs_per_day = int(self.config.get("runs_per_day", 2) or 2)
+        runs_per_day = int(self.config.get("runs_per_day", 8) or 8)
         runs_today = int(day.get("runs", 0) or 0)
-        min_gap = int(self.config.get("min_gap_minutes", 45) or 0)
+        min_gap = int(self.config.get("min_gap_minutes", 30) or 0)
         for idx, (s, e) in enumerate(windows):
             key = f"w{idx}"
             if not (s <= now < e):

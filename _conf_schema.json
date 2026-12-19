@@ -123,19 +123,19 @@
       "runs_per_day": {
         "type": "int",
         "description": "每天最多学几个视频",
-        "default": 2,
+        "default": 8,
         "hint": "学够这个数量就收工；收工后再等一会儿发当天汇总"
       },
       "time_windows": {
         "type": "string",
         "description": "在哪些时段学习",
-        "default": "15:00-16:30,20:30-22:00",
+        "default": "12:30-22:00",
         "hint": "例如 12:30-22:00；多个时段用逗号隔开；进入时段就立刻开一轮，跑满再排下一轮"
       },
       "min_gap_minutes": {
         "type": "int",
         "description": "两轮之间至少隔几分钟",
-        "default": 120,
+        "default": 30,
         "hint": "防止连着学；设 1 就是学完歇 1 分钟接着学"
       },
       "quiet_hours": {
@@ -147,7 +147,7 @@
       "min_video_minutes": {
         "type": "int",
         "description": "视频最短几分钟",
-        "default": 2,
+        "default": 5,
         "hint": "太短的不看（切片、预告、十几秒的梗）"
       },
       "max_video_minutes": {
