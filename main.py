@@ -676,7 +676,7 @@ class BiliLearningPlugin(Star):
             logger.warning(f"[bili] 页面读取概览失败: {exc!r}")
             return {"ok": False, "error": str(exc), "data": {}}
 
-    # ---------- 余额 / 今日花费（面板气泡用） ----------
+    # ---------- 今日花费估算 ----------
     _PRICE_FLASH = {
         # 元 / 百万 token；[谷价, 峰价]
         "hit": (0.02, 0.04),
@@ -692,48 +692,6 @@ class BiliLearningPlugin(Star):
         hour = now.hour
         return (9 <= hour < 12) or (14 <= hour < 18)
 
-    def _peak_info(self) -> dict:
-        """峰谷状态 + 距离下一次切换还有多久。"""
-        now = datetime.now()
-        weekday = now.weekday()
-        today = now.date()
-        # 今天所有切换点（高峰开始/结束）
-        marks = []
-        base = datetime.combine(today, datetime.min.time())
-        for h in (9, 12, 14, 18):
-            marks.append(base + timedelta(hours=h))
-        nxt = None
-        for m in marks:
-            if m > now:
-                nxt = m
-                break
-        if nxt is None:
-            # 今天没有切换点了，明天 9 点（周末顺延到周一）
-            days_ahead = 1
-            while (weekday + days_ahead) % 7 >= 5:
-                days_ahead += 1
-            nxt = base + timedelta(days=days_ahead, hours=9)
-        secs = int((nxt - now).total_seconds())
-        hrs, mins = secs // 3600, (secs % 3600) // 60
-        if hrs >= 1:
-            left = f"{hrs} 小时 {mins} 分"
-        else:
-            left = f"{mins} 分钟"
-        peak = self._is_peak_now()
-        if peak:
-            text = f"高峰还剩 {left}"
-        else:
-            # 谷价期间，判断下一个是高峰开始还是只是跨天
-            text = f"{left}后进高峰" if nxt.hour in (9, 14) else f"{left}后进新的一天"
-            if weekday >= 4 and nxt.hour == 9:
-                text = f"{left}后进下周高峰"
-        return {
-            "peak_now": peak,
-            "peak_text": "高峰时段" if peak else "谷价时段",
-            "peak_left_secs": secs,
-            "peak_left_text": text,
-        }
-
     def _cost_estimate(self, tokens: int) -> float:
         """按混合单价估算花费：假设 输入:输出 = 3:1、缓存命中率 50%。"""
         if tokens <= 0:
@@ -742,74 +700,6 @@ class BiliLearningPlugin(Star):
         hit, miss, out = (self._PRICE_FLASH[k][i] for k in ("hit", "miss", "out"))
         blended = 0.75 * (0.5 * hit + 0.5 * miss) + 0.25 * out
         return round(tokens / 1_000_000 * blended, 4)
-
-    async def _fetch_deepseek_balance(self) -> dict:
-        """读本机 key 调余额接口，60 秒缓存；失败沿用上次成功值。"""
-        now = time.time()
-        cache = getattr(self, "_bal_cache", None)
-        if cache and now - cache.get("ts", 0) < 60:
-            return dict(cache["data"], stale=False)
-
-        key_path = Path(str(self.config.get("deepseek_key_path") or "").strip()
-                       or (_plugin_data_dir() / "deepseek-key.txt"))
-        try:
-            key = key_path.read_text(encoding="utf-8-sig").strip().strip('"').strip()
-        except Exception as exc:
-            logger.warning(f"[bili] 读不到 DeepSeek key: {exc!r}")
-            key = ""
-
-        if key:
-            try:
-                import httpx as _httpx
-
-                async with _httpx.AsyncClient(timeout=15) as client:
-                    r = await client.get(
-                        "https://api.deepseek.com/user/balance",
-                        headers={"Authorization": f"Bearer {key}"},
-                    )
-                    data = r.json()
-                info = (data.get("balance_infos") or [{}])[0]
-                payload = {
-                    "ok": True,
-                    "balance": float(info.get("total_balance") or 0),
-                    "granted": float(info.get("granted_balance") or 0),
-                    "topped_up": float(info.get("topped_up_balance") or 0),
-                    "currency": info.get("currency") or "CNY",
-                    "updated_at": now,
-                }
-                self._bal_cache = {"ts": now, "data": payload}
-                return dict(payload, stale=False)
-            except Exception as exc:
-                logger.warning(f"[bili] 余额接口失败: {exc!r}")
-
-        if cache:
-            return dict(cache["data"], stale=True)
-        return {"ok": False, "balance": None, "currency": "CNY", "updated_at": now}
-
-    async def _panel_balance(self, **kwargs) -> dict:
-        bal = await self._fetch_deepseek_balance()
-        try:
-            today = self._today()
-            usage = (self.state.get("usage") or {}).get(today, {}) or {}
-            tokens = int(usage.get("tokens") or 0)
-            videos = int(usage.get("videos") or 0)
-            notes = int(usage.get("notes") or len(self._today_notes()))
-        except Exception:
-            tokens, videos, notes = 0, 0, 0
-
-        peak = self._is_peak_now()
-        cost_today = self._cost_estimate(tokens)
-        return {
-            "ok": True,
-            "data": {
-                **bal,
-                "tokens_today": tokens,
-                "cost_today": cost_today,
-                "videos_today": videos,
-                "notes_today": notes,
-                **self._peak_info(),
-            },
-        }
 
     async def _panel_history(self, **kwargs) -> dict:
         """近 N 天趋势：视频数、笔记数、token。"""
@@ -1535,7 +1425,6 @@ class BiliLearningPlugin(Star):
         "fav_daily_limit": (0, 200),
         "action_min_interval_sec": (0, 3600),
         "bili_dm_daily_limit": (0, 200),
-        "memory_per_note": (0, 20),
         "extra_interest_min_hits": (1, 20),
         "explore_every_n_rounds": (0, 100),
         "preferred_up_min_play": (0, 100000000),

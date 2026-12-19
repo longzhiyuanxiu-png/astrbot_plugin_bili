@@ -71,12 +71,6 @@
         "hint": "推荐直接发 /bili 登录，扫完自动存到这里。手动也行：浏览器登录 B站 → F12 → Application/Cookies，取 SESSDATA、bili_jct、DedeUserID、buvid3 四个字段，写成 JSON 存成文件：{\"SESSDATA\":\"...\",\"bili_jct\":\"...\",\"DedeUserID\":\"...\",\"buvid3\":\"...\"}。留空则用插件目录下的 bili-cookie.json。",
         "default": ""
       },
-      "deepseek_key_path": {
-        "type": "string",
-        "description": "DeepSeek key 文件路径（用于查余额）",
-        "hint": "只用于面板显示余额，不填也能正常学习。\n获取：登录 platform.deepseek.com → API keys → 创建 → 复制 sk- 开头那串，粘到一个 txt 文件里，把路径填这里。\n留空则找插件目录下的 deepseek-key.txt。",
-        "default": ""
-      },
       "notes_dir": {
         "type": "string",
         "description": "笔记存在哪",
@@ -304,9 +298,9 @@
       },
       "enable_transcribe": {
         "type": "bool",
-        "description": "没有字幕时用语音转写",
-        "default": false,
-        "hint": "需要本地的 faster-whisper 模型；慢，但没字幕也看得懂"
+        "description": "缺少字幕或字幕校验失败时用语音转写",
+        "default": true,
+        "hint": "默认开启。有正常字幕时先用开头 45 秒音频核对，字幕可信就直接用；字幕缺失、残缺或校验不通过时才整段转写。需要本地 faster-whisper 模型。"
       },
       "max_transcribe_minutes": {
         "type": "int",
@@ -523,12 +517,6 @@
           "livingmemory"
         ],
         "hint": "auto：优先用 memory_companion，找不到时回退 livingmemory；memory_companion / livingmemory：只用所选插件，不会自动换另一个（已选插件不可用时会跳过并报错）"
-      },
-      "memory_per_note": {
-        "type": "int",
-        "description": "每篇笔记存几段记忆",
-        "default": 3,
-        "hint": "默认 3；太多会稀释记忆库"
       }
     }
   }
