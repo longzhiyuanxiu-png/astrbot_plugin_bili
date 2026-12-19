@@ -1,33 +1,9 @@
 {
   "basic": {
     "type": "object",
-    "description": "基础",
-    "hint": "总开关、谁能发指令、试运行",
+    "description": "开始使用",
+    "hint": "总开关、管理员、名字和称呼",
     "items": {
-      "bot_name": {
-        "type": "string",
-        "description": "她的名字",
-        "hint": "给她起个名字，写笔记、日报抬头、索引标题都用它。\n随便填，中文英文都行（默认「小助手」）。",
-        "default": "小助手"
-      },
-      "panel_title": {
-        "type": "string",
-        "description": "面板左上角显示的名字",
-        "hint": "留空则用「她的名字」；这里可以写她在群里叫的名字",
-        "default": ""
-      },
-      "panel_subtitle": {
-        "type": "string",
-        "description": "面板名字下面那行小字",
-        "hint": "留空则显示「B站学习面板」；可以写成「XX的学习面板」",
-        "default": ""
-      },
-      "memory_persona": {
-        "type": "string",
-        "description": "写长期记忆时用的 persona",
-        "hint": "仅当使用 livingmemory 时使用：填 livingmemory 的人格 ID（在「插件 → 长期记忆 → 配置」的 persona_id）。\n使用 memory_companion 时不需要；只有一个助手时留空即可（落到 default）。",
-        "default": ""
-      },
       "enabled": {
         "type": "bool",
         "description": "启用插件",
@@ -40,28 +16,53 @@
         "default": [],
         "hint": "填 QQ 号，多个用逗号隔开；留空就跟随 AstrBot 的管理员设置"
       },
+      "bot_name": {
+        "type": "string",
+        "description": "她的名字",
+        "hint": "给她起个名字，写笔记、日报抬头、索引标题都用它。\n随便填，中文英文都行（默认「小助手」）。",
+        "default": "小助手"
+      },
+      "master_title": {
+        "description": "她怎么称呼你",
+        "type": "string",
+        "default": "你",
+        "hint": "写笔记、发私信、权限提示里都用这个称呼。默认「你」，也可以填你的名字或喜欢的称呼"
+      }
+    }
+  },
+  "panel": {
+    "type": "object",
+    "description": "面板与视图",
+    "hint": "AstrBot 插件页面与独立网页的显示设置；两个入口共用同一套数据",
+    "items": {
+      "panel_title": {
+        "type": "string",
+        "description": "面板左上角显示的名字",
+        "hint": "留空则用「她的名字」；这里可以写她在群里叫的名字",
+        "default": ""
+      },
+      "panel_subtitle": {
+        "type": "string",
+        "description": "面板名字下面那行小字",
+        "hint": "留空则显示「B站学习面板」；可以写成「XX的学习面板」",
+        "default": ""
+      },
       "panel_web_enabled": {
         "type": "bool",
         "description": "开独立面板网页",
         "default": true,
-        "hint": "打开后可以用浏览器直接看面板（不依赖 AstrBot 后台，久开也不卡）"
+        "hint": "打开后额外启动独立网页；关掉时仍可在 AstrBot 的「B站学习」插件页使用"
       },
       "panel_web_port": {
         "type": "int",
         "description": "独立面板端口",
         "default": 4123,
         "hint": "浏览器访问 http://127.0.0.1:端口；端口冲突就换一个"
-      },
-      "master_title": {
-        "description": "她怎么称呼你",
-        "type": "string",
-        "default": "主人",
-        "hint": "写笔记、发私信、权限提示里都用这个称呼。可填「主人」「老板」「你」或你的名字"
       }
     }
   },
   "paths": {
-    "description": "路径与文件",
+    "description": "登录与路径",
     "type": "object",
     "items": {
       "cookie_path": {
@@ -117,12 +118,13 @@
         "hint": "留空不改环境；国内下载 whisper 模型慢的话填 https://hf-mirror.com",
         "default": ""
       }
-    }
+    },
+    "hint": "B站登录、转写模型、ffmpeg 等路径"
   },
   "schedule": {
     "type": "object",
-    "description": "学习节奏",
-    "hint": "每天学几个、什么时候学、学多长的视频",
+    "description": "学习与排程",
+    "hint": "每天学几个、什么时候学、视频时长",
     "items": {
       "runs_per_day": {
         "type": "int",
@@ -171,7 +173,7 @@
   "topic": {
     "type": "object",
     "description": "选题与兴趣",
-    "hint": "她看什么、怎么挑，兴趣怎么长",
+    "hint": "看什么、怎么挑、优先UP主与过滤规则",
     "items": {
       "interest_topics": {
         "type": "list",
@@ -284,7 +286,7 @@
   "content": {
     "type": "object",
     "description": "内容处理",
-    "hint": "字幕、语音转写、弹幕、热评",
+    "hint": "字幕、语音转写、弹幕与热评",
     "items": {
       "transcribe_first": {
         "type": "bool",
@@ -365,7 +367,7 @@
   "action": {
     "type": "object",
     "description": "互动动作",
-    "hint": "点赞、投币、收藏的开关和每日限额",
+    "hint": "点赞、投币、收藏的开关与限额",
     "items": {
       "allow_like": {
         "type": "bool",
@@ -420,7 +422,7 @@
   "share": {
     "type": "object",
     "description": "分享与汇报",
-    "hint": "B站私信、QQ文字、语音，三条线各自开关",
+    "hint": "QQ文字、语音、B站私信与日报",
     "items": {
       "share_qq": {
         "type": "bool",
@@ -497,8 +499,14 @@
   "notes": {
     "type": "object",
     "description": "笔记与记忆",
-    "hint": "笔记存在哪、要不要写进长期记忆",
+    "hint": "当天编号笔记、长期记忆写入与 persona",
     "items": {
+      "memory_persona": {
+        "type": "string",
+        "description": "写长期记忆时用的 persona",
+        "hint": "仅当使用 livingmemory 时使用：填 livingmemory 的人格 ID（在「插件 → 长期记忆 → 配置」的 persona_id）。\n使用 memory_companion 时不需要；只有一个助手时留空即可（落到 default）。",
+        "default": ""
+      },
       "memory_write": {
         "type": "bool",
         "description": "把笔记写进长期记忆",
@@ -509,7 +517,11 @@
         "type": "string",
         "description": "长期记忆插件",
         "default": "auto",
-        "options": ["auto", "memory_companion", "livingmemory"],
+        "options": [
+          "auto",
+          "memory_companion",
+          "livingmemory"
+        ],
         "hint": "auto：优先用 memory_companion，找不到时回退 livingmemory；memory_companion / livingmemory：只用所选插件，不会自动换另一个（已选插件不可用时会跳过并报错）"
       },
       "memory_per_note": {

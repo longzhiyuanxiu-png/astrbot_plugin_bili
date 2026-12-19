@@ -47,7 +47,7 @@ SYSTEM_PROMPT_TMPL = (
 )
 
 
-def build_system_prompt(name: str = "小助手", master: str = "主人") -> str:
+def build_system_prompt(name: str = "小助手", master: str = "你") -> str:
     return SYSTEM_PROMPT_TMPL.format(name=name, master=master)
 
 
@@ -187,7 +187,7 @@ class Learner:
         self.state = state
         self.miss_callback = miss_callback
         self.persona = str(config.get("bot_name") or "小助手").strip() or "小助手"
-        self.master = str(config.get("master_title") or "主人").strip() or "主人"
+        self.master = str(config.get("master_title") or "你").strip() or "你"
 
     # ---------------------------------------------------------------- 选题
     @staticmethod
@@ -1228,7 +1228,7 @@ class Learner:
         )
 
     def write_note(self, pack: dict, note: dict, notes_dir: Path) -> Path:
-        # 主人点名分享的视频：一定写完整笔记（不做一行摘要），
+        # 管理员点名分享的视频：一定写完整笔记（不做一行摘要），
         # 但「感不感兴趣」仍由模型按内容判断，不搞一刀切。
         info = pack["info"]
         notes_dir.mkdir(parents=True, exist_ok=True)
@@ -1434,7 +1434,7 @@ class Learner:
         pack = await self.gather({"bvid": bvid, "user_picked": bool(user_picked)})
         if not pack:
             return {"ok": False, "error": f"抓不到 {bvid} 的详情（BV 号对吗，或者视频被删了）"}
-        # 主人点名要看的视频：不管跟兴趣搭不搭，都按完整笔记处理
+        # 管理员点名要看的视频：不管跟兴趣搭不搭，都按完整笔记处理
         pack["user_picked"] = bool(user_picked)
 
         prompt = self.build_prompt(pack)

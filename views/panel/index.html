@@ -1,4 +1,4 @@
-﻿<!doctype html>
+<!doctype html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
@@ -164,6 +164,7 @@ a{color:var(--accent2);text-decoration:none}
 .note{padding:11px 12px;border-radius:10px;border:1px solid transparent;cursor:pointer;transition:.14s}
 .note:hover{background:var(--card2);border-color:var(--line)}
 .note .t{font-size:14px;color:var(--text);font-weight:560;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.note .no{display:inline-block;min-width:34px;color:var(--muted);font-size:11.5px;font-weight:500;font-variant-numeric:tabular-nums;margin-right:4px}
 .note .m{display:flex;gap:8px;color:var(--muted);font-size:12px;margin-top:3px;flex-wrap:wrap}
 .note.ovi .t,.notes .note .t{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;white-space:normal;line-height:1.42;overflow:hidden}
 .note.ovi .m,.notes .note .m{align-items:center;margin-top:5px}
@@ -1150,8 +1151,9 @@ function renderNotes(){
     var tg = cleanTags(String(n.tags || "").split(/[、,，;；]/)).slice(0, 4);
     var chips = tg.map(function(t){ return '<span class="oi-tag">' + esc(t) + '</span>'; }).join('');
     var line2 = n.short ? '<span class="badge-bored">不感兴趣</span>' : chips;
+    var num = n.number ? '<span class="no">#' + esc(String(n.number)) + '</span>' : '';
     return '<div class="note" data-name="' + esc(n.name) + '">' +
-      '<div class="t">' + highlight(n.title, query) + '</div>' +
+      '<div class="t">' + num + highlight(n.title, query) + '</div>' +
       '<div class="m"><span class="oi-time">' + fdate(n.mtime) + '</span>' + (n.pub && n.pub !== '—' ? '<span class="oi-time oi-pub">发布 ' + n.pub + '</span>' : '') + '<span class="oi-time">' + (n.size/1024).toFixed(1) + ' KB</span></div>' +
       (line2 ? '<div class="tgline">' + line2 + '</div>' : '') + '</div>';
   }).join("");

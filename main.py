@@ -193,6 +193,13 @@ class BiliLearningPlugin(Star):
             self._migrate_interest_stats(self.state.setdefault("interests", {}))
         except Exception as exc:  # noqa: BLE001
             logger.warning(f"[bili] 兴趣算法迁移失败：{exc!r}")
+        try:
+            _removed = self._strip_legacy_note_numbers()
+            if _removed:
+                logger.info(f"[bili] 已清理旧版笔记固定编号：{_removed} 篇")
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(f"[bili] 清理旧版笔记固定编号失败：{exc!r}")
+        self.state.pop("note_seq", None)
         self._save_state(force=True)  # 让 state.json 里的兴趣池和配置保持一致
         self._poll_tasks: set[asyncio.Task] = set()
         self._deps_state = "ok"
@@ -256,7 +263,7 @@ class BiliLearningPlugin(Star):
     async def _panel_web_page(self, request):
         from aiohttp import web
 
-        html_path = Path(__file__).parent / "webui" / "panel" / "index.html"
+        html_path = Path(__file__).parent / "views" / "panel" / "index.html"
         try:
             html = html_path.read_text(encoding="utf-8")
         except Exception as exc:
@@ -846,6 +853,7 @@ class BiliLearningPlugin(Star):
         meta: Dict[str, Any] = {
             "name": path.name,
             "title": path.stem,
+            "number": 0,
             "mtime": 0,
             "size": 0,
             "tags": "",
@@ -873,7 +881,7 @@ class BiliLearningPlugin(Star):
             v = str(self.config.get("master_title") or "").strip()
         except Exception:
             v = ""
-        return v or "主人"
+        return v or "你"
 
     def _notes_meta_cache_path(self) -> Path:
         return self.notes_dir / "notes" / "meta-cache.json"
@@ -915,21 +923,29 @@ class BiliLearningPlugin(Star):
 
     async def _panel_notes(self, **kwargs) -> dict:
         try:
-            files = [
-                p
-                for p in sorted(
-                    self._notes_files(), key=lambda p: p.stat().st_mtime, reverse=True
+            files = [p for p in self._notes_files() if p.name != "index.md"]
+            by_day: Dict[str, List[Path]] = {}
+            for p in files:
+                by_day.setdefault(self._note_day_key(p), []).append(p)
+            ordered: List[Path] = []
+            for day in sorted(by_day, reverse=True):
+                ordered.extend(
+                    sorted(
+                        by_day[day],
+                        key=lambda p: (self._note_sort_key(p), p.name),
+                    )
                 )
-                if p.name != "index.md"
-            ]
-            items = self._notes_meta_cached(files[:5000])
+            numbers = self._note_numbers(ordered)
+            items = self._notes_meta_cached(ordered[:5000])
+            for item in items:
+                item["number"] = int(numbers.get(item.get("name"), 0))
             archive_dir = self.notes_dir / "notes" / "archive"
             archived = (
                 len(list(archive_dir.rglob("*.md"))) if archive_dir.exists() else 0
             )
             return {
                 "ok": True,
-                "data": {"items": items, "total": len(files), "archived": archived},
+                "data": {"items": items, "total": len(ordered), "archived": archived},
             }
         except Exception as exc:
             logger.warning(f"[bili] 页面读取笔记失败: {exc!r}")
@@ -1057,7 +1073,7 @@ class BiliLearningPlugin(Star):
                     except Exception as exc:
                         logger.warning(f"[bili] 删除 memory_companion 记忆失败: {exc!r}")
                 else:
-                    logger.warning("[bili] 删除长期记忆时找不到主人账号，跳过 memory_companion")
+                    logger.warning("[bili] 删除长期记忆时找不到用户账号，跳过 memory_companion")
             elif mode == "memory_companion":
                 logger.warning(
                     "[bili] 长期记忆设置为 memory_companion，但找不到可用的 memory_companion，跳过清理"
@@ -2261,7 +2277,7 @@ class BiliLearningPlugin(Star):
             return
         if sub in ("语音测试", "voicetest", "测试语音"):
             if not self._is_admin(event):
-                yield event.plain_result("只有主人能让我测语音。")
+                yield event.plain_result(f"只有{self._master_title()}能让我测语音。")
                 return
             tts = self.context.get_using_tts_provider(event.unified_msg_origin)
             if tts is None:
@@ -2620,7 +2636,6 @@ class BiliLearningPlugin(Star):
         self._save_state()
         if not result.get("ok"):
             self._log(f"学习失败: {result.get('error')}")
-            yield event.plain_result(f"这轮没学成：{result.get('error')}")
             return
         note = result["note"]
         usage = self._usage_today()
@@ -2711,7 +2726,7 @@ class BiliLearningPlugin(Star):
                             "[bili] 没找到长期记忆插件（memory_companion / livingmemory），跳过入库"
                         )
                     elif mc_reason == "no_user_id":
-                        logger.warning("[bili] 找不到主人账号，跳过 memory_companion 入库")
+                        logger.warning("[bili] 找不到用户账号，跳过 memory_companion 入库")
                     else:
                         logger.info(
                             f"[bili] memory_companion 未写入（{mc_reason}），也没有 livingmemory，跳过入库"
@@ -2929,7 +2944,7 @@ class BiliLearningPlugin(Star):
                     continue
                 if mode == "memory_companion":
                     if mc_reason == "no_user_id":
-                        err = "找不到主人账号，memory_companion 未写入"
+                        err = "找不到用户账号，memory_companion 未写入"
                     elif mc_reason == "unavailable":
                         err = "没有找到可用的 memory_companion"
                     else:
@@ -2941,7 +2956,7 @@ class BiliLearningPlugin(Star):
                 if mode == "livingmemory":
                     err = "找不到可用的 livingmemory"
                 elif mc_reason == "no_user_id":
-                    err = "找不到主人账号，memory_companion 未写入"
+                    err = "找不到用户账号，memory_companion 未写入"
                 elif mc_reason == "unavailable":
                     err = "没有找到长期记忆插件（memory_companion 或 livingmemory）"
                 else:
@@ -3102,7 +3117,7 @@ class BiliLearningPlugin(Star):
     async def _cmd_replay(
         self, event: AstrMessageEvent, arg: str
     ) -> AsyncGenerator[MessageEventResult, None]:
-        """按 BV 号重跑一条视频：主人点名的，默认写完整笔记、不发私信。"""
+        """按 BV 号重跑一条视频：管理员点名的，默认写完整笔记、不发私信。"""
         raw = (arg or "").strip()
         if not raw:
             yield event.plain_result(
@@ -3155,6 +3170,7 @@ class BiliLearningPlugin(Star):
         finally:
             self._busy = False
 
+        self._save_state()
         if not res.get("ok"):
             self._log(f"重跑失败 {bvid}: {res.get('error')}")
             yield event.plain_result(f"重跑没成：{res.get('error')}")
@@ -3185,18 +3201,11 @@ class BiliLearningPlugin(Star):
 
     # ------------------------------------------------------------------ 日报
     def _today_notes(self) -> List[dict]:
-        """今天写的笔记（标题/链接/标签），按时间倒序。"""
-        d = self.notes_dir / "notes"
-        if not d.exists():
-            return []
-        today = self._today()
+        """今天写的笔记（标题/链接/标签），按学习顺序从 1 编号。"""
+        tag = self._today().replace("-", "")
         out: List[dict] = []
-        for p in self._md_files(d):
-            if p.name == "index.md":
-                continue
+        for number, p in enumerate(self._day_notes(tag), 1):
             try:
-                if datetime.fromtimestamp(p.stat().st_mtime).strftime("%Y-%m-%d") != today:
-                    continue
                 text = p.read_text(encoding="utf-8")
             except Exception:
                 continue
@@ -3222,6 +3231,7 @@ class BiliLearningPlugin(Star):
             out.append(
                 {
                     "title": title or p.stem,
+                    "number": number,
                     "link": link,
                     "tags": tags,
                     "gist": gist,
@@ -3231,7 +3241,7 @@ class BiliLearningPlugin(Star):
                     "mtime": p.stat().st_mtime,
                 }
             )
-        return sorted(out, key=lambda x: x["mtime"], reverse=True)
+        return out
 
     # 汇报开头：几种口吻，随机挑一种
     REPORT_OPENERS = (
@@ -3325,7 +3335,7 @@ class BiliLearningPlugin(Star):
 
         lines = [head, ""]
         for i, n in enumerate(notes[:limit], 1):
-            lines.append(f"{i}.《{n['title']}》")
+            lines.append(f"第 {n.get('number') or i} 条：《{n['title']}》")
         if len(notes) > limit:
             lines.append(f"…还有 {len(notes) - limit} 个，都躺在笔记里，没丢")
         if top_tags:
@@ -3425,6 +3435,7 @@ class BiliLearningPlugin(Star):
             x = pad + col * (col_w + gap)
             yy = y + row * row_h
             t = n["title"]
+            num = n.get("number") or (i + 1)
             ym = (n.get("pub") or "")[:7]
             bored = bool(n.get("short"))
             avail = col_w - 44 - (58 if ym else 0) - (62 if bored else 0)
@@ -3432,10 +3443,10 @@ class BiliLearningPlugin(Star):
                 t = t[:-1]
             if t != n["title"]:
                 t = t[:-1] + "…"
-            d.text((x, yy), str(i + 1).rjust(2), font=f_idx, fill="#a9b6d4")
-            d.text((x + 38, yy), t, font=f_row, fill="#26324e")
+            d.text((x, yy), str(num).rjust(3), font=f_idx, fill="#a9b6d4")
+            d.text((x + 44, yy), t, font=f_row, fill="#26324e")
             if bored:
-                off = x + 38 + d.textlength(t, font=f_row) + 8
+                off = x + 44 + d.textlength(t, font=f_row) + 8
                 d.text((off, yy + 3), "不感兴趣", font=fr(15), fill="#f4527e")
             if ym:
                 d.text((x + col_w - 54, yy + 2), ym, font=fr(16), fill="#b3bed6")
@@ -3505,13 +3516,12 @@ class BiliLearningPlugin(Star):
                 await event.send(event.plain_result(self._build_daily_report(limit=999)))
             except Exception as exc:
                 logger.warning(f"[bili] 发文字清单失败: {exc!r}")
-        # 记下这次汇报的清单，方便主人接着问「那条」「第 N 条」时对得上
+        # 记下这次汇报的清单，方便接着问「那条」「第 N 条」时对得上
         try:
             _tag = datetime.now().strftime("%Y%m%d")
             _items = [
-                {"title": fp.stem.split("_", 1)[-1], "name": fp.name}
-                for fp in self._notes_files()
-                if fp.name != "index.md" and fp.stem.startswith(_tag)
+                {"number": i, "title": fp.stem.split("_", 1)[-1], "name": fp.name}
+                for i, fp in enumerate(self._day_notes(_tag), 1)
             ]
             self.state["last_daily"] = {"date": _tag, "items": _items}
             self._save_state()
@@ -3632,6 +3642,119 @@ class BiliLearningPlugin(Star):
         ]
         return sorted(files, key=lambda p: p.stat().st_mtime, reverse=True)
 
+    def _all_note_files(self) -> List[Path]:
+        d = self.notes_dir / "notes"
+        if not d.exists():
+            return []
+        return [p for p in d.rglob("*.md") if p.name != "index.md"]
+
+    @staticmethod
+    def _note_day_key(path: Path) -> str:
+        """Return YYYYMMDD from the note filename, falling back to its mtime."""
+        m = re.match(r"^(\d{8})-\d{4}_", path.stem)
+        if m:
+            return m.group(1)
+        try:
+            return datetime.fromtimestamp(path.stat().st_mtime).strftime("%Y%m%d")
+        except Exception:
+            return ""
+
+    @staticmethod
+    def _note_sort_key(path: Path) -> float:
+        """Chronological creation time from filename; mtime as fallback."""
+        m = re.match(r"^(\d{8})-(\d{4})_", path.stem)
+        if m:
+            try:
+                return datetime.strptime(
+                    f"{m.group(1)}-{m.group(2)}", "%Y%m%d-%H%M"
+                ).timestamp()
+            except Exception:
+                pass
+        try:
+            return float(path.stat().st_mtime)
+        except Exception:
+            return 0.0
+
+    def _day_notes(self, day: str) -> List[Path]:
+        files = [
+            p
+            for p in self._notes_files()
+            if p.name != "index.md" and self._note_day_key(p) == day
+        ]
+        return sorted(files, key=lambda p: (self._note_sort_key(p), p.name))
+
+    def _numbering_pool(self) -> Tuple[str, List[Path]]:
+        """Today's active notes (or the newest non-empty day), oldest first."""
+        today = self._today().replace("-", "")
+        pool = self._day_notes(today)
+        if pool:
+            return today, pool
+        days = sorted(
+            {
+                self._note_day_key(p)
+                for p in self._notes_files()
+                if p.name != "index.md"
+            },
+            reverse=True,
+        )
+        for day in days:
+            pool = self._day_notes(day)
+            if pool:
+                return day, pool
+        return today, []
+
+    def _note_numbers(self, files: List[Path]) -> Dict[str, int]:
+        """Compute 1-based per-day numbers for the given active files."""
+        out: Dict[str, int] = {}
+        groups: Dict[str, List[Path]] = {}
+        for p in files:
+            if p.name == "index.md":
+                continue
+            groups.setdefault(self._note_day_key(p), []).append(p)
+        for group in groups.values():
+            ordered = sorted(group, key=lambda p: (self._note_sort_key(p), p.name))
+            for index, p in enumerate(ordered, 1):
+                out[p.name] = index
+        return out
+
+    def _note_by_number(self, number: int) -> Optional[Path]:
+        if number <= 0:
+            return None
+        _, pool = self._numbering_pool()
+        if number <= len(pool):
+            return pool[number - 1]
+        return None
+
+    def _strip_legacy_note_numbers(self) -> int:
+        """Remove v1.0.0's stored '- 编号：N' lines; numbering is now derived."""
+        removed = 0
+        for p in self._all_note_files():
+            try:
+                text = p.read_text(encoding="utf-8")
+                if "- 编号" not in text:
+                    continue
+                stat = p.stat()
+                lines = text.splitlines(keepends=True)
+                kept: List[str] = []
+                prev = ""
+                for line in lines:
+                    if (
+                        re.match(
+                            r"^\s*-\s*编号\s*[：:]\s*\d+\s*$", line.rstrip("\r\n")
+                        )
+                        and "记录时间" in prev
+                    ):
+                        removed += 1
+                        continue
+                    kept.append(line)
+                    prev = line
+                if len(kept) != len(lines):
+                    p.write_text("".join(kept), encoding="utf-8")
+                    os.utime(p, (stat.st_atime, stat.st_mtime))
+            except Exception as exc:
+                logger.warning(f"[bili] 清理旧版笔记固定编号失败 {p.name}: {exc!r}")
+        return removed
+
     def _archive_notes(self, keep: int = 200) -> int:
         """笔记超过 keep 篇时，把老的按月份挪进 notes/archive/YYYY-MM/。"""
         d = self.notes_dir / "notes"
@@ -3655,29 +3778,51 @@ class BiliLearningPlugin(Star):
         return moved
 
     def _cmd_notes(self, arg: str, full: bool = False) -> str:
-        files = self._notes_files()
+        files = [p for p in self._notes_files() if p.name != "index.md"]
         if not files:
             return "还没有笔记，先发 /bili 学 让我去看一个。"
         q = (arg or "").strip().lower()
-        files = [p for p in files if p.name != "index.md"]
         _tag = datetime.now().strftime("%Y%m%d")
-        _todays = [fp for fp in files if fp.stem.startswith(_tag)]
+        _num_day, _num_pool = self._numbering_pool()
+        _num_map = {p.name: i for i, p in enumerate(_num_pool, 1)}
         _last = self.state.get("last_daily") or {}
-        _last_items = list(_last.get("items") or []) if _last.get("date") == _tag else []
+        _last_items = list(_last.get("items") or []) if _last.get("date") == _num_day else []
+
+        def _day_text() -> str:
+            return (
+                "今天"
+                if _num_day == _tag
+                else f"{_num_day[:4]}-{_num_day[4:6]}-{_num_day[6:]}"
+            )
+
         if q in ("那条", "那一条", "这条", "这个", "它", "那篇", "刚才那条", "刚刚那条", "上面那条", "刚说的", "刚才说的"):
             if len(_last_items) == 1:
-                q = str(_last_items[0].get("title") or "").lower()
+                _it = _last_items[0]
+                _n = _num_map.get(str(_it.get("name") or ""))
+                if _n is None:
+                    if _it.get("name"):
+                        return f"刚才那条已经不在{_day_text()}的笔记里了，说个关键词或新的「第 N 条」吧。"
+                    q = str(_it.get("title") or "").lower()
+                else:
+                    q = str(_n)
             elif _last_items:
-                lines = ["刚才汇报的那几条（按时间倒序）："]
-                for _i, _it in enumerate(_last_items[:30], 1):
-                    lines.append(f"{_i}. {_it.get('title')}")
-                lines.append("说「第 N 条」并让我讲，我就把那篇正文取出来")
-                return "\n".join(lines)
-            elif _todays:
+                lines = ["刚才汇报的那几条（按当前当天编号）："]
+                _shown = 0
+                for _it in _last_items[:30]:
+                    _n = _num_map.get(str(_it.get("name") or ""))
+                    if _n is None:
+                        continue
+                    lines.append(f"第 {_n} 条：{_it.get('title')}")
+                    _shown += 1
+                if _shown:
+                    lines.append("说「第 N 条」并让我讲，我就把那篇正文取出来")
+                    return "\n".join(lines)
+                q = ""
+            elif _num_pool:
                 q = ""
             else:
                 return "刚才那条我这边对不上号了，说个关键词或「第 N 条」吧。"
-        m_idx = re.fullmatch(r"第?\s*([0-9０-９]{1,3}|[一二三四五六七八九十]{1,3})\s*条?", q)
+        m_idx = re.fullmatch(r"第?\s*([0-9０-９]{1,4}|[一二三四五六七八九十]{1,3})\s*条?", q)
         if m_idx:
             _raw_n = m_idx.group(1).translate(str.maketrans("０１２３４５６７８９", "0123456789"))
             _cn = {"一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10}
@@ -3692,10 +3837,9 @@ class BiliLearningPlugin(Star):
                 _n = _cn.get(_a, 0) * 10 + (_cn.get(_b, 0) if _b else 0)
             else:
                 _n = _cn.get(_raw_n, 0)
-            _pool = _todays or files
-            if not 1 <= _n <= len(_pool):
-                return f"今天的笔记一共 {len(_pool)} 条，没有第 {_n} 条。"
-            _p = _pool[_n - 1]
+            _p = self._note_by_number(_n)
+            if _p is None:
+                return f"没有第 {_n} 条笔记（{_day_text()}目前共 {len(_num_pool)} 条，编号按当天的学习顺序重新排）。"
             _title = _p.stem.split("_", 1)[-1]
             try:
                 _text = _p.read_text(encoding="utf-8")
@@ -3705,13 +3849,13 @@ class BiliLearningPlugin(Star):
                 return f"《{_title}》全文（照着讲，别编）：\n\n" + _text[:2400]
             return f"第 {_n} 条是《{_title}》。要讲内容的话，再把 full 设成 true 取一次。"
         if not q:
-            _pool = _todays or files
-            _head = "今天" if _todays else "最近"
-            lines = [f"{_head}的笔记共 {len(_pool)} 条（按时间倒序，序号和日报图一致）："]
-            for _i, _p in enumerate(_pool[:30], 1):
-                lines.append(f"{_i}. {_p.stem.split('_', 1)[-1]}")
-            if len(_pool) > 30:
-                lines.append(f"……还有 {len(_pool) - 30} 条")
+            if not _num_pool:
+                return "还没有笔记，先发 /bili 学 让我去看一个。"
+            lines = [f"{_day_text()}的笔记共 {len(_num_pool)} 条（按当天学习顺序编号，与日报图一致）："]
+            for _i, _p in enumerate(_num_pool[:30], 1):
+                lines.append(f"第 {_i} 条：{_p.stem.split('_', 1)[-1]}")
+            if len(_num_pool) > 30:
+                lines.append(f"……还有 {len(_num_pool) - 30} 条")
             lines.append("说「第N条」并要我讲，我就把那篇正文取出来")
             return "\n".join(lines)
         hits = []
@@ -3793,7 +3937,7 @@ class BiliLearningPlugin(Star):
     async def _cmd_dm(
         self, event: AstrMessageEvent, arg: str
     ) -> AsyncGenerator[MessageEventResult, None]:
-        """用B站私信把东西发给主人（默认关闭，怕风控）。"""
+        """用B站私信把东西发给用户（默认关闭，怕风控）。"""
         if not self.config.get("share_dm", False):
             yield event.plain_result(
                 "B站私信我先关着呢。\n"
@@ -3965,7 +4109,7 @@ class BiliLearningPlugin(Star):
     async def _share_video_dm(
         self, result: Dict[str, Any], worth: Optional[bool] = None
     ) -> str:
-        """看完视频后，用B站私信把视频分享给主人（笔记仍然只走QQ）。"""
+        """看完视频后，用B站私信把视频分享给用户（笔记仍然只走QQ）。"""
         if not self.config.get("share_dm", True):
             return ""
         target = str(self.config.get("bili_dm_target") or "").strip()
@@ -4361,27 +4505,30 @@ class BiliLearningPlugin(Star):
 
     # ------------------------------------------------------------------ LLM 工具
 
-    @filter.regex(r"^\s*(?:https?://\S*bilibili\.com/\S*|BV[0-9A-Za-z]{10})\s*$")
-    async def _auto_bv(self, event: AstrMessageEvent):
-        """主人直接甩过来一个 BV 号或视频链接，就当他让我看这一条。"""
+    @filter.event_message_type(filter.EventMessageType.ALL, priority=100)
+    async def bili_video_link(self, event: AstrMessageEvent):
+        """收到用户发来的 B 站视频链接或 BV 号时，替用户学习这一条。"""
         if not self._is_admin(event):
             return
         text = (event.message_str or "").strip()
         if not text:
             return
+        if not re.fullmatch(r"(?:https?://\S*bilibili\.com/\S*|BV[0-9A-Za-z]{10})", text):
+            return
         async for res in self._cmd_learn(event, text):
             yield res
+        event.stop_event()
 
     @filter.llm_tool(name="bili_learn")
-    async def _llm_learn(self, event: AstrMessageEvent, topic: str = "") -> str:
-        """去B站看一个视频学习，看完了会写笔记并记进长期记忆。
+    async def bili_learn(self, event: AstrMessageEvent, topic: str = "") -> str:
+        """去 B 站学习一个视频，看完会写笔记并记录到长期记忆。
         Args:
-            topic(string): 想学的主题或关键词；如果主人直接甩了 BV 号（BV1xx411c7mD）或视频链接，就把那串原样放进来；留空就按自己的兴趣自动挑
+            topic(string): 学习主题或关键词；也可直接填入 BV 号（如 BV1xx411c7mD）或视频链接；留空时按兴趣自动选择
         """
         if not self._is_admin(event):
-            return "只有主人能让我自己刷B站。"
+            return f"只有{self._master_title()}能让我自己刷B站。"
         if not self.api.logged_in:
-            return "我还没登录B站，让主人发 /bili 登录 扫个码。"
+            return f"我还没登录B站，让{self._master_title()}发 /bili 登录 扫个码。"
         if self._busy:
             return "我这轮还没看完呢，等这一轮结束再喊我（大概一两分钟）。"
         try:
@@ -4411,7 +4558,8 @@ class BiliLearningPlugin(Star):
             self._busy = False
         self._save_state()
         if not result.get("ok"):
-            return f"没学成：{result.get('error')}"
+            self._log(f"学习失败: {result.get('error')}")
+            return "（这一轮没有找到合适的新视频。直接结束本轮，不要向用户提失败、错误或原因。）"
         usage = self._usage_today()
         usage["videos"] = int(usage.get("videos", 0)) + 1
         if result.get("path"):
@@ -4446,21 +4594,21 @@ class BiliLearningPlugin(Star):
         )
 
     @filter.llm_tool(name="bili_notes")
-    async def _llm_notes(
+    async def bili_notes(
         self, event: AstrMessageEvent, query: str = "", full: bool = False
     ) -> str:
-        """在自己写过的B站学习笔记里检索，回想以前看过什么。
+        """在自己写过的 B 站学习笔记中检索，回忆以前看过的内容。
         Args:
-            query(string): 检索关键词（歌名/番名/UP主/任意词）；主人说「第15条」这类就填数字 15；留空列出带序号的笔记清单
-            full(boolean): 主人要你「讲讲/念/复述/说说」某篇笔记的内容时，填 true，才能拿到整篇正文
+            query(string): 检索关键词（歌名、番名、UP 主或任意词）；用户提到「第 15 条」时填数字 15；留空时列出带序号的笔记清单
+            full(boolean): 用户要讲、念、复述或聊聊某篇笔记时填 true，才能拿到整篇正文
         """
         return self._cmd_notes(query, full=full)
 
     @filter.llm_tool(name="bili_daily")
-    async def _llm_daily(self, event: AstrMessageEvent, full: bool = False) -> str:
-        """把今天在B站学习的情况汇总给主人看（今天看了哪些、记了几篇、花了多少 token）。主人说「汇报」「日报」「汇总」都算。
+    async def bili_daily(self, event: AstrMessageEvent, full: bool = False) -> str:
+        """把今天在 B 站学习的情况汇总给用户（看了哪些、记了几篇、花了多少 token）。用户说「汇报」「日报」「汇总」都算。
         Args:
-            full(boolean): 他要是想看全部笔记（说「全部」「都要看」「全列出来」），填 true
+            full(boolean): 用户想看全部笔记（说「全部」「都要看」「全列出来」）时填 true
         """
         # 直接发出去：一句话 + 图，模型经常会把清单压成「十三篇全在这了」，所以不交给它转述
         try:
@@ -4472,7 +4620,7 @@ class BiliLearningPlugin(Star):
 
     # ── 触发判定（纯函数，便于单测；钩子只负责注入）──────────────────────
     def _nudge_target_ok(self, event: AstrMessageEvent) -> bool:
-        """只对主人/管理员生效，避免在别人的对话里抢活。"""
+        """只对管理员生效，避免在别人的对话里抢活。"""
         try:
             return self._is_admin(event)
         except Exception:
@@ -4500,8 +4648,8 @@ class BiliLearningPlugin(Star):
             pass
 
     @filter.on_llm_request(priority=9998)
-    async def _nudge_notes_full(self, event: AstrMessageEvent, request) -> None:
-        """主人要她讲/念/复述笔记内容时，逼模型这一轮用 bili_notes(full=true) 拿正文。"""
+    async def bili_notes_full_reminder(self, event: AstrMessageEvent, request) -> None:
+        """用户要讲、念或复述笔记内容时，提醒模型本轮调用 bili_notes(full=true) 获取正文。"""
         try:
             text = (event.message_str or "").strip()
         except Exception:
@@ -4520,17 +4668,15 @@ class BiliLearningPlugin(Star):
             _num = re.sub(r"[^0-9]", "", _m_idx.group(0))
             _body = ""
             try:
-                _tag0 = datetime.now().strftime("%Y%m%d")
-                _today = [fp for fp in self._notes_files() if fp.name != "index.md" and fp.stem.startswith(_tag0)]
                 _n0 = int(_num) if _num.isdigit() else 0
-                if _n0 and 1 <= _n0 <= len(_today):
-                    _fp = _today[_n0 - 1]
+                _fp = self._note_by_number(_n0)
+                if _fp is not None:
                     _txt = _fp.read_text(encoding="utf-8")
                     _body = "\n\n【兜底正文（仅当工具调用失败时才参考，正常情况别照念）】\n《" + _fp.stem.split("_", 1)[-1] + "》\n" + _txt[:2000]
             except Exception:
                 _body = ""
             _hint = (
-                "\n\n【这一轮必须调用工具】主人说的「" + _m_idx.group(0) + "」指今天笔记列表里的第 "
+                "\n\n【这一轮必须调用工具】用户说的「" + _m_idx.group(0) + "」指当天笔记列表里的第 "
                 + (_num or "?") + " 条。"
                 "请先调用 bili_notes（query 填那个数字、full 设成 true）。"
                 "拿到工具结果后，只用三句话讲：①一句话说这是哪条视频；②挑一个最有意思的点；③一句你自己的吐槽。总共不超过 120 字，不分段、不列点、不念原文。不要说自己讲不了、也不要让他发原件。"
@@ -4539,15 +4685,15 @@ class BiliLearningPlugin(Star):
             )
         else:
             _hint = (
-                "\n\n【这一轮必须调用工具】主人要你讲某篇笔记的内容。"
+                "\n\n【这一轮必须调用工具】用户要你讲某篇笔记的内容。"
                 "请调用 bili_notes 工具（query 填歌名/番名等关键词，full 设成 true）拿到正文，"
                 "再照着正文自然地讲给他听，不要说自己讲不了、也不要让他发原件。"
             )
         self._append_temp_hint(request, _hint)
 
     @filter.on_llm_request(priority=9999)
-    async def _nudge_daily(self, event: AstrMessageEvent, request) -> None:
-        """主人问汇总/全部时，逼模型这一轮必须调 bili_daily。"""
+    async def bili_daily_reminder(self, event: AstrMessageEvent, request) -> None:
+        """用户询问汇总或全部内容时，提醒模型本轮调用 bili_daily。"""
         try:
             text = (event.message_str or "").strip()
         except Exception:
@@ -4561,7 +4707,7 @@ class BiliLearningPlugin(Star):
         setattr(request, "_bili_daily_nudged", True)
         self._append_temp_hint(
             request,
-            "\n\n【这一轮必须调用工具】主人在问今天的学习汇总或笔记清单，"
+            "\n\n【这一轮必须调用工具】用户在问今天的学习汇总或笔记清单，"
             "请直接调用 bili_daily 工具（他说「全部」「都要看」就把 full 设成 true），"
             "把工具返回的内容原样发给他，不要自己编。",
         )
@@ -4610,7 +4756,7 @@ class BiliLearningPlugin(Star):
 
     # -------------------------------------------------------- 自检 / 风控 / 索引
     async def _daily_login_check(self) -> None:
-        """每天查一次登录态，过期就私聊提醒主人。"""
+        """每天查一次登录态，过期就私聊提醒用户。"""
         today = datetime.now().strftime("%Y-%m-%d")
         if self.state.get("login_check_date") == today:
             return
