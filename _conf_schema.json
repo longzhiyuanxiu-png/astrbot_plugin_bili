@@ -487,6 +487,24 @@
         "description": "汇报结尾问一句",
         "default": true,
         "hint": "打开后她会问「要不要我给你细讲某一点」，方便你接话"
+      },
+      "report_followup_enabled": {
+        "type": "bool",
+        "description": "刚发完报告时方便继续追问",
+        "default": true,
+        "hint": "打开后，报告发出后的一段时间里她会记得这份报告的编号和内容，能直接聊「第三条」「那条」"
+      },
+      "report_followup_window_minutes": {
+        "type": "int",
+        "description": "报告追问窗口（分钟）",
+        "default": 120,
+        "hint": "报告发出后多久内自动关联这份报告（0 = 不自动关联；仍可按日期或报告 ID 查询，最长 1440）"
+      },
+      "report_snapshot_keep_days": {
+        "type": "int",
+        "description": "报告快照保留天数",
+        "default": 90,
+        "hint": "每份发出的报告连同编号和正文快照单独保存，保留最近这些天，过期自动清理"
       }
     }
   },

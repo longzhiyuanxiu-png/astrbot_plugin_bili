@@ -1,7 +1,7 @@
 name: astrbot_plugin_bili
 display_name: B站学习助手
 desc: 用 B 站小号自主学习：优先读字幕，字幕缺失或可疑时自动本地转写，写笔记，可选记进长期记忆，再汇报给你。内置 AstrBot 学习视图，也保留独立 Web 面板；只在后台看，不评论不弹幕不点赞陌生人，互动限额可开关。
-version: 1.0.3
+version: 1.0.4
 author: CHENHUIJIE
 repo: "https://github.com/longzhiyuanxiu-png/astrbot_plugin_bili"
 support_platforms:

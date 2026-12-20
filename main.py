@@ -56,6 +56,26 @@ INTEREST_PRESETS: Dict[str, List[str]] = {
 _NUDGE_DAILY_EXACT = re.compile(r"^(?:bili\s*)?(汇报|日报|今日汇总|汇总|报告)$")
 _NUDGE_DAILY_TOPIC = re.compile(r"(笔记|学习|看了|学了|看过|学过|看的|学的|视频)")
 _NUDGE_DAILY_WANT = re.compile(r"(汇报|日报|汇总|报告|清单|全部|都列|列出来|看了啥|学了啥|看了什么|学了什么|看了哪些|学了哪些)")
+_NUM_TOKEN = r"(?:[0-9０-９]{1,4}|[一二两三四五六七八九十]{1,3})"
+_NOTE_INDEX_RE = re.compile(rf"^\s*(?:报告|日报|笔记)?\s*第?\s*({_NUM_TOKEN})\s*条?\s*$")
+_NOTE_INDEX_FIND_RE = re.compile(rf"第\s*({_NUM_TOKEN})\s*条")
+_REPORT_REF_RE = re.compile(r"(报告|日报|汇报|今日汇总|汇总)")
+_NOTE_VERB_RE = re.compile(r"(讲|念|复述|说说|聊聊|聊|看看|看|听听|读|展开|哪条|哪篇|那条|具体|内容|说啥|讲了啥|说了啥|是什么|是啥|什么意思)")
+_OTHER_LIST_RE = re.compile(r"(规则|作业|合同|条款|题目|试卷|选项|说明书|第[一二三四五六七八九十0-9]+题)")
+_RELATIVE_NOTE_REFS = (
+    "那条", "那一条", "这条", "这个", "它", "那篇", "刚才那条", "刚刚那条",
+    "上面那条", "刚说的", "刚才说的",
+)
+_REPORT_OVERVIEW_RE = re.compile(r"(最上心|最值得|值得回头看|值得看|回头看|精选|亮点|总结|汇总|概览|小结|主题|兴趣|推荐)")
+_REPORT_FOLLOWUP_TOPIC_RE = re.compile(r"(最上心|最值得|值得回头看|值得看|回头看|精选|亮点|总结|概览|小结|某期|那期|这期)")
+_QUERY_STOP_RE = re.compile(
+    r"(?:帮我|请问|麻烦|聊聊|讲讲|说说|谈谈|查查|查一下|找一下|找找|看一下|看看|关于|"
+    r"报告里|报告|日报|笔记里|笔记|视频里|视频|内容|"
+    r"是什么|什么意思|讲了什么|说了什么|讲了啥|说了啥|是啥|意思|"
+    r"最上心|最值得|值得回头看|回头再看|回头看|精选|亮点|总结|汇总|概览|小结|主题|兴趣|推荐|"
+    r"今天|今日|昨天|昨日|那期|这期|某期|那条|这条|那份|这份|一下|哪个|哪些|什么|怎么|为什么|哪条|"
+    r"吗|呢|啊|吧|呀|哦|讲|说|看|聊|查|找|问)"
+)
 
 
 def _should_nudge_daily(text: str) -> bool:
@@ -69,15 +89,173 @@ def _should_nudge_daily(text: str) -> bool:
 
 
 def _should_nudge_notes(text: str) -> bool:
-    """只在明确要讲某条笔记/视频时触发，避免『规则第3条』这类误命中。"""
+    """只在明确要讲某条笔记/视频或已发的报告时触发，避免『规则第3条』这类误命中。"""
     t = (text or "").strip()
-    if not t or len(t) > 40:
+    if not t or len(t) > 60:
         return False
-    if "笔记" in t and re.search(r"(讲|念|复述|说说|聊聊|聊|看看|哪条|哪篇|那条|具体)", t):
+    has_report = bool(_REPORT_REF_RE.search(t))
+    has_index = bool(_NOTE_INDEX_FIND_RE.search(t))
+    if _OTHER_LIST_RE.search(t) and not has_report:
+        return False
+    if "笔记" in t and (_NOTE_VERB_RE.search(t) or has_index):
         return True
-    if re.search(r"第\s*[0-9]{1,3}\s*条", t) and re.search(r"(笔记|视频|讲|念|复述|聊|说说|看看|听听|读)", t):
+    if has_index and _NOTE_VERB_RE.search(t):
+        return True
+    if has_report and (
+        has_index
+        or _NOTE_VERB_RE.search(t)
+        or "内容" in t
+        or re.search(r"(什么|啥|哪些|多少|几条|几个)", t)
+    ):
         return True
     return False
+
+
+def _query_terms(text: str) -> List[str]:
+    """从自然语言问法里提取搜索词，去掉「聊聊报告里的…」这类壳，保留标题/关键词。"""
+    t = re.sub(
+        r"[，。！？?!,.;；:：、\"“”'‘’（）()\[\]【】《》<>]",
+        " ",
+        str(text or "").lower(),
+    )
+    terms: List[str] = []
+    for chunk in t.split():
+        c = _QUERY_STOP_RE.sub("", chunk)
+        c = re.sub(r"^(?:是|的|有|在)+|(?:是|的|有|在|吗|呢|啊|吧|呀|哦)+$", "", c)
+        c = c.strip("的了吗呢啊吧呀哦 ")
+        if len(c) >= 2 and c not in terms:
+            terms.append(c)
+    return terms
+
+
+def _parse_note_index(raw: str) -> Optional[int]:
+    """把「3」「第 3 条」「第三条」「报告第23条」解析成正整数；不是编号返回 None。"""
+    t = str(raw or "").strip().lower().translate(str.maketrans("０１２３４５６７８９", "0123456789"))
+    t = t.strip(" \t\r\n。.!！?？~～,，;；:：")
+    m = _NOTE_INDEX_RE.fullmatch(t)
+    if not m:
+        return None
+    token = m.group(1)
+    if token.isdigit():
+        n = int(token)
+        return n if n > 0 else None
+    if token == "十":
+        return 10
+    digits = {"一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10}
+    if token.startswith("十"):
+        n = 10 + digits.get(token[1:], 0)
+    elif "十" in token:
+        a, _, b = token.partition("十")
+        n = digits.get(a, 0) * 10 + (digits.get(b, 0) if b else 0)
+    else:
+        n = digits.get(token, 0)
+    return n if n > 0 else None
+
+
+def _extract_note_index(text: str) -> Optional[int]:
+    """从一句问法里提取编号：整句能解析就用整句，否则找句中的「第 N 条」。"""
+    t = str(text or "").strip()
+    if not t:
+        return None
+    idx = _parse_note_index(t)
+    if idx is not None:
+        return idx
+    norm = t.lower().translate(str.maketrans("０１２３４５６７８９", "0123456789"))
+    m = _NOTE_INDEX_FIND_RE.search(norm)
+    if not m:
+        return None
+    return _parse_note_index("第" + m.group(1) + "条")
+
+
+def _parse_tag_to_day(tag: str) -> str:
+    tag = str(tag or "").strip()
+    if len(tag) == 8 and tag.isdigit():
+        try:
+            datetime.strptime(tag, "%Y%m%d")
+            return tag
+        except Exception:
+            return ""
+    return ""
+
+
+def _make_day_tag(y: int, m: int, d: int) -> str:
+    try:
+        return datetime(y, m, d).strftime("%Y%m%d")
+    except Exception:
+        return ""
+
+
+def _parse_day_arg(raw: str) -> str:
+    """解析单独传入的日期参数，返回 YYYYMMDD；不合法返回空串。"""
+    t = re.sub(r"\s+", "", str(raw or ""))
+    if not t:
+        return ""
+    today = datetime.now().date()
+    if t in ("今天", "今日"):
+        return today.strftime("%Y%m%d")
+    if t in ("昨天", "昨日"):
+        return (today - timedelta(days=1)).strftime("%Y%m%d")
+    if t in ("前天", "前日"):
+        return (today - timedelta(days=2)).strftime("%Y%m%d")
+    m = re.fullmatch(r"(\d{4})[-/年.](\d{1,2})[-/月.](\d{1,2})[日号]?", t)
+    if m:
+        return _make_day_tag(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+    m = re.fullmatch(r"(\d{1,2})月(\d{1,2})[日号]?", t)
+    if m:
+        return _make_day_tag(today.year, int(m.group(1)), int(m.group(2)))
+    m = re.fullmatch(r"(\d{1,2})[-/](\d{1,2})", t)
+    if m:
+        return _make_day_tag(today.year, int(m.group(1)), int(m.group(2)))
+    return _parse_tag_to_day(t)
+
+
+def _parse_date_expression(text: str) -> str:
+    """从一句聊天里提取日期，如「昨天」「12月17日」「2026-12-17」；没有返回空串。"""
+    t = re.sub(r"\s+", "", str(text or ""))
+    if not t:
+        return ""
+    today = datetime.now().date()
+    if "今天" in t or "今日" in t:
+        return today.strftime("%Y%m%d")
+    if "昨天" in t or "昨日" in t:
+        return (today - timedelta(days=1)).strftime("%Y%m%d")
+    if "前天" in t:
+        return (today - timedelta(days=2)).strftime("%Y%m%d")
+    m = re.search(r"(\d{4})[-/年.](\d{1,2})[-/月.](\d{1,2})[日号]?", t)
+    if m:
+        return _make_day_tag(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+    m = re.search(r"(\d{1,2})月(\d{1,2})[日号]?", t)
+    if m:
+        return _make_day_tag(today.year, int(m.group(1)), int(m.group(2)))
+    return ""
+
+
+def _looks_like_report_reference(text: str) -> bool:
+    t = str(text or "")
+    return bool(_REPORT_REF_RE.search(t))
+
+
+def _looks_like_note_reference(text: str) -> bool:
+    t = str(text or "")
+    return "笔记" in t and not _REPORT_REF_RE.search(t)
+
+
+def _looks_like_report_followup(text: str) -> bool:
+    """报告发出后的短追问：编号/『那条』指代，或『最上心』『某期视频』这类报告话题。"""
+    t = str(text or "").strip()
+    if not t or len(t) > 32:
+        return False
+    if _OTHER_LIST_RE.search(t) and not _REPORT_REF_RE.search(t):
+        return False
+    if _REPORT_FOLLOWUP_TOPIC_RE.search(t):
+        return True
+    if _extract_note_index(t) is not None:
+        return True
+    refs = (
+        "刚才那条", "刚刚那条", "上面那条", "刚才说的", "刚说的",
+        "那条", "那一条", "那篇", "这条", "这篇",
+    )
+    return any(k in t for k in refs)
 
 
 def _plugin_data_dir() -> Path:
@@ -149,7 +327,7 @@ class _FlatConfig(dict):
     def save_config(self):
         return self.raw.save_config()
 
-@register(PLUGIN_NAME, "CHENHUIJIE", DESC, "1.0.3", "")
+@register(PLUGIN_NAME, "CHENHUIJIE", DESC, "1.0.4", "")
 class BiliLearningPlugin(Star):
     """B站自主学习插件。"""
 
@@ -1499,6 +1677,8 @@ class BiliLearningPlugin(Star):
         "panel_web_port": (1024, 65535),
         "voice_max_chars": (20, 1000),
         "report_after_minutes": (0, 1440),
+        "report_followup_window_minutes": (0, 1440),
+        "report_snapshot_keep_days": (1, 3650),
         "like_daily_limit": (0, 200),
         "coin_daily_limit": (0, 200),
         "fav_daily_limit": (0, 200),
@@ -1712,7 +1892,7 @@ class BiliLearningPlugin(Star):
         today = self._today()
         if not force and self.state.get("_maint_date") == today:
             return {}
-        stat = {"daily": 0, "trash": 0, "usage": 0}
+        stat = {"daily": 0, "trash": 0, "usage": 0, "reports": 0}
         now = time.time()
         try:
             d = self.notes_dir / "daily"
@@ -1746,6 +1926,44 @@ class BiliLearningPlugin(Star):
                 stat["usage"] = len(usage) - len(keep)
         except Exception:
             pass
+        try:
+            rd = self._reports_dir()
+            if rd.exists():
+                keep_days = self._report_keep_days()
+                cutoff = now - keep_days * 86400
+                for fp in rd.glob("*.json"):
+                    try:
+                        raw = json.loads(fp.read_text(encoding="utf-8"))
+                        ts = float(raw.get("sent_ts") or raw.get("created_ts") or 0) if isinstance(raw, dict) else 0.0
+                    except Exception:
+                        raw = {}
+                        ts = 0.0
+                    if not ts:
+                        try:
+                            ts = fp.stat().st_mtime
+                        except Exception:
+                            ts = now
+                    if ts >= cutoff:
+                        continue
+                    try:
+                        rid = str(raw.get("report_id") or fp.stem) if isinstance(raw, dict) else fp.stem
+                        fp.unlink()
+                        stat["reports"] += 1
+                        cf = rd / f"{self._safe_report_id(rid) or fp.stem}.png"
+                        if cf.exists():
+                            cf.unlink()
+                    except Exception:
+                        pass
+                for png in rd.glob("*.png"):
+                    try:
+                        if (rd / (png.stem + ".json")).exists():
+                            continue
+                        if now - png.stat().st_mtime > keep_days * 86400:
+                            png.unlink()
+                    except Exception:
+                        pass
+        except Exception:
+            pass
         self.state["_maint_date"] = today
         try:
             self._save_state()
@@ -1773,23 +1991,30 @@ class BiliLearningPlugin(Star):
                     payload = await web_request.json({}) or {}
                 except Exception:
                     payload = {}
-            text = str((payload or {}).get("text") or "").strip()
-            if not text:
-                text = self._build_daily_summary()
-            if not text:
-                return {"ok": False, "error": "今天还没有可汇总的内容", "data": {}}
+            custom_text = str((payload or {}).get("text") or "").strip()
             umo = str(self.state.get("share_umo") or "").strip()
             if not umo:
                 return {"ok": False, "error": "还不知道往哪个会话发（先在 QQ 里发一次 /bili）", "data": {}}
-            card = self._build_daily_card()
-            if card:
-                await self._notify_image(umo, card)
-            else:
-                await self._notify(umo, text)
-            self.state["daily_report_date"] = self._today()
+            snapshot = self._prepare_daily_report(umo=umo, source="panel", text_override=custom_text)
+            text = str(snapshot.get("summary_text") or "")
+            if not text and not snapshot.get("card_path"):
+                return {"ok": False, "error": "今天还没有可汇总的内容", "data": {}}
+            sent = await self._deliver_daily_report(snapshot, event=None, full=False, umo=umo)
+            if not sent:
+                return {"ok": False, "error": "发送失败，未记录报告快照", "data": {}}
+            self.state["daily_report_date"] = (
+                self._day_pretty(str(snapshot.get("date") or "")) or self._today()
+            )
             self._save_state()
             self._log("从后台页面发了一次日报")
-            return {"ok": True, "data": {"sent": True, "chars": len(text)}}
+            return {
+                "ok": True,
+                "data": {
+                    "sent": True,
+                    "chars": len(text),
+                    "report_id": str(snapshot.get("report_id") or ""),
+                },
+            }
         except Exception as exc:
             logger.warning(f"[bili] 页面发日报失败: {exc!r}")
             return {"ok": False, "error": str(exc), "data": {}}
@@ -2138,11 +2363,13 @@ class BiliLearningPlugin(Star):
             return "", ""
         parts = body.split(None, 1)
         return parts[0].lower(), (parts[1].strip() if len(parts) > 1 else "")
-    async def _notify(self, session: str, text: str) -> None:
+    async def _notify(self, session: str, text: str) -> bool:
         try:
             await self.context.send_message(session, MessageChain(chain=[Plain(text)]))
+            return True
         except Exception as exc:
             logger.warning(f"[bili] 主动推送失败: {exc!r}")
+            return False
 
     # ------------------------------------------------------------------ 命令入口
 
@@ -3225,6 +3452,8 @@ class BiliLearningPlugin(Star):
                 {
                     "title": title or p.stem,
                     "number": number,
+                    "name": p.name,
+                    "content": text,
                     "link": link,
                     "tags": tags,
                     "gist": gist,
@@ -3269,11 +3498,18 @@ class BiliLearningPlugin(Star):
         ),
     )
 
-    def _build_daily_report(self, limit: int = 5) -> str:
+    def _build_daily_report(
+        self,
+        limit: int = 5,
+        notes: Optional[List[dict]] = None,
+        videos: Optional[int] = None,
+    ) -> str:
         """当日汇总；今天什么都没看也要发，换个说法也要发。"""
-        notes = self._today_notes()
-        usage = (self.state.get("usage") or {}).get(self._today()) or {}
-        videos = int(usage.get("videos", 0) or 0) or len(notes)
+        if notes is None:
+            notes = self._today_notes()
+        if videos is None:
+            usage = (self.state.get("usage") or {}).get(self._today()) or {}
+            videos = int(usage.get("videos", 0) or 0) or len(notes)
 
         if not notes and not videos:
             day = (self.state.get("plan") or {}).get(self._today()) or {}
@@ -3355,38 +3591,68 @@ class BiliLearningPlugin(Star):
         "今天的份儿，给你。",
     )
 
-    def _build_daily_summary(self) -> str:
+    def _build_daily_summary(
+        self,
+        notes: Optional[List[dict]] = None,
+        videos: Optional[int] = None,
+    ) -> str:
         """日报的文字部分：只说结论，不列清单（清单交给图片）。"""
-        notes = self._today_notes()
-        usage = (self.state.get("usage") or {}).get(self._today()) or {}
-        videos = int(usage.get("videos", 0) or 0) or len(notes)
+        if notes is None:
+            notes = self._today_notes()
+        if videos is None:
+            usage = (self.state.get("usage") or {}).get(self._today()) or {}
+            videos = int(usage.get("videos", 0) or 0) or len(notes)
         if not notes and not videos:
             a, b = random.choice(self.EMPTY_LINES)
             return "\n".join([random.choice(["报告报告～", "叮，今日学习小结：", "汇报：", "检查作业时间："]), a, "", b])
         return random.choice(self.REPORT_LEADS)
 
-    def _build_daily_card(self):
+    def _build_daily_card(
+        self,
+        notes: Optional[List[dict]] = None,
+        day: Optional[str] = None,
+        top_tags: Optional[List[str]] = None,
+        featured: Optional[dict] = None,
+    ):
         """把今日笔记画成一张图，省得文字刷屏。返回图片路径，失败返回 None。"""
         try:
             from PIL import Image as PILImage, ImageDraw, ImageFont
         except Exception:
             return None
-        notes = self._today_notes()
+        if notes is None:
+            notes = self._today_notes()
         if not notes:
             return None
-        usage = (self.state.get("usage") or {}).get(self._today()) or {}
+        day = str(day or self._today())
+        tag = day.replace("-", "")
+        usage = (self.state.get("usage") or {}).get(tag) or {}
         videos = int(usage.get("videos", 0) or 0) or len(notes)
-        pool = self.state.get("interests") or {}
-        tag_count = {}
-        for n in notes:
-            for t in n["tags"]:
-                tag_count[t] = tag_count.get(t, 0) + 1
-        top_tags = [t for t, _ in sorted(tag_count.items(), key=lambda kv: (float(pool.get(kv[0], 0) or 0), kv[1]), reverse=True)[:3]]
+        if top_tags is None or featured is None:
+            pool = self.state.get("interests") or {}
+            if top_tags is None:
+                tag_count: Dict[str, int] = {}
+                for n in notes:
+                    for t in n.get("tags") or []:
+                        tag_count[t] = tag_count.get(t, 0) + 1
+                top_tags = [
+                    t
+                    for t, _ in sorted(
+                        tag_count.items(),
+                        key=lambda kv: (float(pool.get(kv[0], 0) or 0), kv[1]),
+                        reverse=True,
+                    )[:3]
+                ]
+            if featured is None:
+                def _w(n):
+                    return sum(float(pool.get(t, 0) or 0) for t in (n.get("tags") or []))
 
-        def _w(n):
-            return sum(float(pool.get(t, 0) or 0) for t in n["tags"])
-
-        best = max(notes, key=lambda n: (_w(n), n.get("size") or 0))
+                best = max(notes, key=lambda n: (_w(n), n.get("size") or 0))
+                featured = {
+                    "number": best.get("number"),
+                    "title": best.get("title") or "",
+                    "gist": best.get("gist") or "",
+                }
+        best = featured or {"title": "", "gist": ""}
         rows = notes
         W, pad, gap, row_h = 1080, 44, 36, 40
         col_w = (W - pad * 2 - gap) // 2
@@ -3418,7 +3684,7 @@ class BiliLearningPlugin(Star):
         fb = lambda s: _pick_font(_BOLD, s)
         fr = lambda s: _pick_font(_REG, s)
         d.text((pad, 52), self._bot_name() + "的今日笔记", font=fb(42), fill="#1f2b47")
-        d.text((pad, 116), self._today() + " · " + str(videos) + " 个视频 · " + str(len(notes)) + " 篇笔记", font=fr(24), fill="#7a87a8")
+        d.text((pad, 116), day + " · " + str(videos) + " 个视频 · " + str(len(notes)) + " 篇笔记", font=fr(24), fill="#7a87a8")
         y = 174
         d.line([pad, y, W - pad, y], fill="#e6ecf7", width=2)
         y += 24
@@ -3470,18 +3736,379 @@ class BiliLearningPlugin(Star):
                     line += ch
             if line and printed < 3:
                 d.text((pad, y), line, font=fg, fill="#7a87a8")
-        out = self.notes_dir / "daily" / (self._today() + ".png")
+        out = self.notes_dir / "daily" / (day + ".png")
         out.parent.mkdir(parents=True, exist_ok=True)
         img.save(out)
         return out
 
-    async def _notify_image(self, session: str, path) -> None:
+    # ------------------------------------------------------------ 报告快照
+    def _reports_dir(self) -> Path:
+        return self.notes_dir / "reports"
+
+    def _report_keep_days(self) -> int:
+        try:
+            val = int(self.config.get("report_snapshot_keep_days", 90) or 90)
+        except Exception:
+            val = 90
+        return max(1, min(val, 3650))
+
+    def _report_followup_window_sec(self) -> int:
+        try:
+            if not bool(self.config.get("report_followup_enabled", True)):
+                return 0
+            raw = self.config.get("report_followup_window_minutes", 120)
+            minutes = int(120 if raw is None or str(raw).strip() == "" else raw)
+        except Exception:
+            minutes = 120
+        if minutes <= 0:
+            return 0
+        return max(1, min(minutes, 1440)) * 60
+
+    @staticmethod
+    def _day_pretty(tag: str) -> str:
+        t = str(tag or "")
+        return f"{t[:4]}-{t[4:6]}-{t[6:]}" if len(t) == 8 and t.isdigit() else t
+
+    def _new_report_id(self, now: Optional[datetime] = None) -> str:
+        now = now or datetime.now()
+        return f"rpt-{now.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(3)}"
+
+    @staticmethod
+    def _safe_report_id(report_id: str) -> str:
+        rid = str(report_id or "").strip()
+        if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{3,80}", rid) and ".." not in rid:
+            return rid
+        return ""
+
+    def _load_report_snapshot(self, report_id: str) -> Optional[dict]:
+        rid = self._safe_report_id(report_id)
+        if not rid:
+            return None
+        path = self._reports_dir() / f"{rid}.json"
+        try:
+            if not path.is_file():
+                return None
+            snap = json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            return None
+        if not isinstance(snap, dict):
+            return None
+        if str(snap.get("report_id") or rid) != rid:
+            return None
+        if not isinstance(snap.get("items"), list):
+            snap["items"] = []
+        return snap
+
+    def _save_report_snapshot(self, snapshot: dict) -> bool:
+        rid = self._safe_report_id(str(snapshot.get("report_id") or ""))
+        if not rid:
+            return False
+        try:
+            d = self._reports_dir()
+            d.mkdir(parents=True, exist_ok=True)
+            path = d / f"{rid}.json"
+            tmp = d / f".{rid}.json.tmp"
+            tmp.write_text(json.dumps(snapshot, ensure_ascii=False, indent=2), encoding="utf-8")
+            os.replace(tmp, path)
+            logger.info(
+                f"[bili] 日报快照已保存: id={rid} 条目={len(snapshot.get('items') or [])} "
+                f"umo={snapshot.get('umo', '')} date={snapshot.get('date', '')}"
+            )
+            return True
+        except Exception as exc:
+            logger.warning(f"[bili] 保存日报快照失败: {exc!r}")
+            return False
+
+    def _list_report_snapshots(self, umo: str = "", day: str = "") -> List[dict]:
+        d = self._reports_dir()
+        if not d.is_dir():
+            return []
+        out: List[dict] = []
+        try:
+            files = list(d.glob("*.json"))
+        except Exception:
+            return []
+        for path in files:
+            if path.name.startswith("."):
+                continue
+            try:
+                snap = json.loads(path.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            if not isinstance(snap, dict) or not snap.get("report_id"):
+                continue
+            if not isinstance(snap.get("items"), list):
+                continue
+            if str(snap.get("status") or "") != "sent":
+                continue
+            if umo and str(snap.get("umo") or "") != umo:
+                continue
+            if day and str(snap.get("date") or "") != day:
+                continue
+            out.append(snap)
+
+        def _ts(s: dict) -> float:
+            try:
+                return float(s.get("sent_ts") or s.get("created_ts") or 0)
+            except Exception:
+                return 0.0
+
+        out.sort(key=_ts, reverse=True)
+        return out
+
+    def _latest_report_for_umo(self, umo: str) -> Optional[dict]:
+        umo = str(umo or "").strip()
+        if not umo:
+            return None
+        try:
+            ptr = (self.state.get("last_daily_by_umo") or {}).get(umo)
+            if isinstance(ptr, dict):
+                snap = self._load_report_snapshot(str(ptr.get("report_id") or ""))
+                if snap and snap.get("status") == "sent" and str(snap.get("umo") or "") == umo:
+                    return snap
+        except Exception:
+            pass
+        try:
+            ld = self.state.get("last_daily") or {}
+            if isinstance(ld, dict) and str(ld.get("umo") or "") == umo:
+                snap = self._load_report_snapshot(str(ld.get("report_id") or ""))
+                if snap and snap.get("status") == "sent" and str(snap.get("umo") or "") == umo:
+                    return snap
+        except Exception:
+            pass
+        snaps = self._list_report_snapshots(umo=umo)
+        return snaps[0] if snaps else None
+
+    def _latest_report_for_day(self, umo: str, day: str) -> Optional[dict]:
+        if not umo or not day:
+            return None
+        snaps = self._list_report_snapshots(umo=umo, day=day)
+        return snaps[0] if snaps else None
+
+    def _report_followup_active(self, snap: Optional[dict]) -> bool:
+        if not snap:
+            return False
+        window = self._report_followup_window_sec()
+        if window <= 0:
+            return False
+        try:
+            ts = float(snap.get("sent_ts") or 0)
+        except Exception:
+            ts = 0.0
+        if ts <= 0:
+            return False
+        age = time.time() - ts
+        return -300 <= age <= window
+
+    def _report_highlights(self, notes: List[dict]) -> Tuple[List[str], Optional[dict]]:
+        pool = self.state.get("interests") or {}
+        tag_count: Dict[str, int] = {}
+        for n in notes:
+            for t in n.get("tags") or []:
+                tag_count[t] = tag_count.get(t, 0) + 1
+        top_tags = [
+            t
+            for t, _ in sorted(
+                tag_count.items(),
+                key=lambda kv: (float(pool.get(kv[0], 0) or 0), kv[1]),
+                reverse=True,
+            )[:3]
+        ]
+        if not notes:
+            return top_tags, None
+
+        def _w(n: dict) -> float:
+            return sum(float(pool.get(t, 0) or 0) for t in (n.get("tags") or []))
+
+        best = max(notes, key=lambda n: (_w(n), n.get("size") or 0))
+        return top_tags, {
+            "number": best.get("number"),
+            "title": best.get("title") or "",
+            "gist": best.get("gist") or "",
+        }
+
+    def _prepare_daily_report(
+        self, *, umo: str, source: str, text_override: str = ""
+    ) -> dict:
+        now = datetime.now()
+        day_tag = now.strftime("%Y%m%d")
+        day_text = now.strftime("%Y-%m-%d")
+        notes = self._today_notes()
+        usage = (self.state.get("usage") or {}).get(day_tag) or {}
+        videos = int(usage.get("videos", 0) or 0) or len(notes)
+        top_tags, featured = self._report_highlights(notes)
+        summary_text = (text_override or "").strip() or self._build_daily_summary(notes=notes, videos=videos)
+        rid = self._new_report_id(now)
+        card = self._build_daily_card(notes=notes, day=day_text, top_tags=top_tags, featured=featured)
+        card_path = ""
+        if card:
+            try:
+                d = self._reports_dir()
+                d.mkdir(parents=True, exist_ok=True)
+                frozen = d / f"{rid}.png"
+                shutil.copy2(card, frozen)
+                card_path = str(frozen)
+            except Exception as exc:
+                logger.warning(f"[bili] 固化报告图片失败: {exc!r}")
+                card_path = str(card)
+        snapshot = {
+            "version": 1,
+            "report_id": rid,
+            "date": day_tag,
+            "date_text": day_text,
+            "created_ts": now.timestamp(),
+            "created_at": now.isoformat(timespec="seconds"),
+            "umo": str(umo or "").strip(),
+            "source": str(source or ""),
+            "videos": videos,
+            "notes": len(notes),
+            "top_tags": list(top_tags),
+            "featured": featured,
+            "summary_text": summary_text or "",
+            "card_path": card_path,
+            "status": "pending",
+            "items": [
+                {
+                    "number": int(n.get("number") or i),
+                    "title": str(n.get("title") or ""),
+                    "name": str(n.get("name") or ""),
+                    "link": str(n.get("link") or ""),
+                    "tags": list(n.get("tags") or []),
+                    "gist": str(n.get("gist") or ""),
+                    "pub": str(n.get("pub") or ""),
+                    "short": bool(n.get("short")),
+                    "size": int(n.get("size") or 0),
+                    "mtime": float(n.get("mtime") or 0),
+                    "content": str(n.get("content") or ""),
+                }
+                for i, n in enumerate(notes, 1)
+            ],
+        }
+        return snapshot
+
+    def _record_report_sent(self, snapshot: dict) -> None:
+        rid = str(snapshot.get("report_id") or "")
+        day = str(snapshot.get("date") or "")
+        umo = str(snapshot.get("umo") or "")
+        ts = float(snapshot.get("sent_ts") or time.time())
+        sent_at = str(snapshot.get("sent_at") or datetime.now().isoformat(timespec="seconds"))
+        items = [
+            {"number": it.get("number"), "title": it.get("title"), "name": it.get("name")}
+            for it in (snapshot.get("items") or [])
+        ]
+        self.state["last_daily"] = {
+            "report_id": rid,
+            "date": day,
+            "umo": umo,
+            "sent_ts": ts,
+            "sent_at": sent_at,
+            "items": items,
+        }
+        recent = self.state.get("last_daily_by_umo")
+        if not isinstance(recent, dict):
+            recent = {}
+        if umo:
+            recent[umo] = {"report_id": rid, "date": day, "sent_ts": ts, "sent_at": sent_at}
+            if len(recent) > 50:
+                def _rts(v: dict) -> float:
+                    try:
+                        return float((v or {}).get("sent_ts") or 0)
+                    except Exception:
+                        return 0.0
+
+                recent = dict(sorted(recent.items(), key=lambda kv: _rts(kv[1]), reverse=True)[:50])
+            self.state["last_daily_by_umo"] = recent
+        try:
+            self._save_state()
+        except Exception as exc:
+            logger.warning(f"[bili] 写日报指针失败: {exc!r}")
+
+    async def _deliver_daily_report(
+        self,
+        snapshot: dict,
+        *,
+        event: Optional[AstrMessageEvent] = None,
+        full: bool = False,
+        umo: str = "",
+    ) -> bool:
+        umo = str(umo or snapshot.get("umo") or "").strip()
+        if event is not None and not umo:
+            try:
+                umo = event.unified_msg_origin
+            except Exception:
+                pass
+        if not umo:
+            return False
+        card_path = str(snapshot.get("card_path") or "")
+        card_sent = False
+        text_sent = False
+        full_sent = False
+        if card_path and Path(card_path).is_file():
+            card_sent = await self._notify_image(umo, card_path)
+        if not card_sent:
+            summary = str(snapshot.get("summary_text") or "")
+            if summary:
+                try:
+                    if event is not None:
+                        await event.send(event.plain_result(summary))
+                    elif not await self._notify(umo, summary):
+                        raise RuntimeError("notify returned False")
+                    text_sent = True
+                except Exception as exc:
+                    logger.warning(f"[bili] 发日报摘要失败: {exc!r}")
+        if full:
+            full_text = self._build_daily_report(
+                limit=999,
+                notes=snapshot.get("items") or [],
+                videos=snapshot.get("videos"),
+            )
+            if full_text:
+                try:
+                    if event is not None:
+                        await event.send(event.plain_result(full_text))
+                    elif not await self._notify(umo, full_text):
+                        raise RuntimeError("notify returned False")
+                    full_sent = True
+                except Exception as exc:
+                    logger.warning(f"[bili] 发文字清单失败: {exc!r}")
+        if not (card_sent or text_sent or full_sent):
+            try:
+                rdir = self._reports_dir()
+                p = Path(card_path)
+                if p.is_file() and p.parent.resolve() == rdir.resolve() and p.name.startswith("rpt-"):
+                    p.unlink()
+            except Exception:
+                pass
+            logger.warning(
+                f"[bili] 日报发送失败（未记录快照）: id={snapshot.get('report_id')} umo={umo}"
+            )
+            return False
+        now = time.time()
+        snapshot["status"] = "sent"
+        snapshot["sent_ts"] = now
+        snapshot["sent_at"] = datetime.fromtimestamp(now).isoformat(timespec="seconds")
+        snapshot["delivery"] = {
+            "card": bool(card_sent),
+            "summary_text": bool(text_sent),
+            "full_text": bool(full_sent),
+        }
+        snapshot["full_text_sent"] = bool(full_sent)
+        saved = self._save_report_snapshot(snapshot)
+        if saved:
+            self._record_report_sent(snapshot)
+        else:
+            logger.warning(f"[bili] 日报已发出但快照保存失败: id={snapshot.get('report_id')}")
+        return True
+
+    async def _notify_image(self, session: str, path) -> bool:
         try:
             await self.context.send_message(
                 session, MessageChain(chain=[Image.fromFileSystem(str(path))])
             )
+            return True
         except Exception as exc:
             logger.warning(f"[bili] 推送图片失败: {exc!r}")
+            return False
 
     async def _panel_report_preview(self, **kwargs):
         """只看不发：返回日报纯文本，方便预览文案。"""
@@ -3494,32 +4121,18 @@ class BiliLearningPlugin(Star):
             },
         }
 
-    async def _send_daily(self, event: AstrMessageEvent, full: bool = False) -> None:
-        """日报统一发法：先说一句话，再发图片；full=True 时额外把文字清单也发一份。"""
-        card = self._build_daily_card()
-        if card:
-            await self._notify_image(event.unified_msg_origin, card)
-        else:
-            try:
-                await event.send(event.plain_result(self._build_daily_summary()))
-            except Exception as exc:
-                logger.warning(f"[bili] 发日报摘要失败: {exc!r}")
-        if full:
-            try:
-                await event.send(event.plain_result(self._build_daily_report(limit=999)))
-            except Exception as exc:
-                logger.warning(f"[bili] 发文字清单失败: {exc!r}")
-        # 记下这次汇报的清单，方便接着问「那条」「第 N 条」时对得上
+    async def _send_daily(
+        self, event: AstrMessageEvent, full: bool = False, source: str = "command"
+    ) -> bool:
+        """日报统一发法：先固定这一份的快照，再说一句话/发图片；成功发出才记账。"""
         try:
-            _tag = datetime.now().strftime("%Y%m%d")
-            _items = [
-                {"number": i, "title": fp.stem.split("_", 1)[-1], "name": fp.name}
-                for i, fp in enumerate(self._day_notes(_tag), 1)
-            ]
-            self.state["last_daily"] = {"date": _tag, "items": _items}
-            self._save_state()
-        except Exception as exc:
-            logger.debug(f"[bili] 记录日报清单失败: {exc!r}")
+            umo = str(event.unified_msg_origin or "").strip()
+        except Exception:
+            umo = ""
+        if not umo:
+            return False
+        snapshot = self._prepare_daily_report(umo=umo, source=source)
+        return await self._deliver_daily_report(snapshot, event=event, full=full, umo=umo)
 
     async def _cmd_daily(
         self, event: AstrMessageEvent, arg: str = ""
@@ -3560,17 +4173,18 @@ class BiliLearningPlugin(Star):
                     if not ready and fixed and now.strftime("%H:%M") >= fixed:
                         ready = True
                     if ready:
-                        umo = self.state.get("share_umo")
-                        text = self._build_daily_summary()
-                        self.state["daily_report_date"] = self._today()
-                        self._save_state()
+                        umo = str(self.state.get("share_umo") or "").strip()
                         if umo:
-                            card = self._build_daily_card()
-                            if card:
-                                await self._notify_image(umo, card)
-                            elif text:
-                                await self._notify(umo, text)
-                            if card or text:
+                            snapshot = self._prepare_daily_report(umo=umo, source="schedule")
+                            sent = await self._deliver_daily_report(
+                                snapshot, event=None, full=False, umo=umo
+                            )
+                            if sent:
+                                self.state["daily_report_date"] = (
+                                    self._day_pretty(str(snapshot.get("date") or ""))
+                                    or self._today()
+                                )
+                                self._save_state()
                                 self._log("当日汇总已发送")
             except Exception as exc:
                 logger.warning(f"[bili] 日报任务异常: {exc!r}")
@@ -3773,11 +4387,302 @@ class BiliLearningPlugin(Star):
             logger.info(f"[bili] 已归档 {moved} 篇老笔记（保留最近 {keep} 篇在主目录）")
         return moved
 
-    def _cmd_notes(self, arg: str, full: bool = False) -> str:
+    def _report_overview_text(self, snapshot: dict, title_ctx: str) -> str:
+        lines = [f"{title_ctx}的概览（以发出时快照为准）："]
+        top_tags = [str(t) for t in (snapshot.get("top_tags") or []) if t]
+        if top_tags:
+            lines.append("今天最上心：" + "、".join(top_tags))
+        feat = snapshot.get("featured") or {}
+        if isinstance(feat, dict) and feat:
+            ft = str(feat.get("title") or "")
+            fg = str(feat.get("gist") or "")
+            fn = feat.get("number")
+            if ft:
+                head = f"最值得回头看：《{ft}》"
+                if fn:
+                    head += f"（报告第 {fn} 条）"
+                lines.append(head)
+            if fg:
+                lines.append("推荐理由：" + fg)
+        summary = str(snapshot.get("summary_text") or "").strip()
+        if summary:
+            lines.append("报告摘要：\n" + summary)
+        if len(lines) == 1:
+            lines.append("这份报告没有额外的概览信息，可以直接问第 N 条。")
+        return "\n".join(lines)
+
+    def _answer_from_report_snapshot(self, snapshot: dict, q: str, full: bool = False) -> str:
+        items = list(snapshot.get("items") or [])
+        rid = str(snapshot.get("report_id") or "")
+        day = str(snapshot.get("date") or "")
+        day_text = str(snapshot.get("date_text") or self._day_pretty(day))
+        sent_at = str(snapshot.get("sent_at") or "")
+        stamp = sent_at[11:16] if len(sent_at) >= 16 and "T" in sent_at else ""
+        title_ctx = f"{day_text} 的学习报告（report_id: {rid}，共 {len(items)} 条" + (
+            f"，{stamp} 发出" if stamp else ""
+        ) + "）"
+        q = (q or "").strip().lower()
+        raw_q = q
+        overview = bool(_REPORT_OVERVIEW_RE.search(q))
+        if not items:
+            if overview:
+                return self._report_overview_text(snapshot, title_ctx)
+            return f"{title_ctx}里没有笔记条目。"
+        idx: Optional[int] = None
+        item: Optional[dict] = None
+        if q in _RELATIVE_NOTE_REFS:
+            if len(items) == 1:
+                item = items[0]
+            else:
+                lines = [f"{title_ctx}里的条目（编号以发出时快照为准）："]
+                for it in items[:30]:
+                    lines.append(f"第 {it.get('number')} 条：{it.get('title')}")
+                if len(items) > 30:
+                    lines.append(f"……还有 {len(items) - 30} 条")
+                lines.append("说「第 N 条」并让我讲，我就从这份报告里把那篇正文取出来")
+                return "\n".join(lines)
+        else:
+            idx = _extract_note_index(q)
+            if idx is not None:
+                item = next((it for it in items if int(it.get("number") or 0) == idx), None)
+                if item is None:
+                    return (
+                        f"这份 {day_text} 的报告一共 {len(items)} 条，没有第 {idx} 条。"
+                        f"编号以报告发出时为准；要按现在的实时顺序查，告诉我「查现在的笔记第 {idx} 条」。"
+                    )
+        if item is None and q and idx is None:
+            terms = _query_terms(q)
+            hits: List[dict] = []
+            if terms:
+                for it in items:
+                    hay = "\n".join(
+                        [
+                            str(it.get("title") or ""),
+                            str(it.get("gist") or ""),
+                            str(it.get("link") or ""),
+                            " ".join(str(t) for t in (it.get("tags") or [])),
+                            str(it.get("content") or ""),
+                        ]
+                    ).lower()
+                    if all(k in hay for k in terms):
+                        hits.append(it)
+            if hits:
+                if full:
+                    item = hits[0]
+                else:
+                    lines = [f"在这份 {day_text} 的报告里找到 {len(hits)} 条："]
+                    for it in hits[:5]:
+                        lines.append(f"第 {it.get('number')} 条：{it.get('title')}")
+                    if len(hits) > 5:
+                        lines.append(f"……还有 {len(hits) - 5} 条")
+                    lines.append("说「第 N 条」并让我讲，我就把那份快照里的正文取出来")
+                    return "\n".join(lines)
+            elif terms:
+                legacy = self._search_notes_global(raw_q, full=full)
+                if not legacy.startswith("笔记里没找到"):
+                    if full:
+                        return f"这份 {day_text} 的报告里没有「{raw_q}」，按全部笔记找到这篇：\n\n{legacy}"
+                    return f"这份 {day_text} 的报告里没找到「{raw_q}」，全部笔记里找到这些：\n{legacy}"
+                if overview:
+                    return self._report_overview_text(snapshot, title_ctx)
+                return f"这份 {day_text} 的报告和全部笔记里都没找到「{raw_q}」。"
+            elif overview:
+                return self._report_overview_text(snapshot, title_ctx)
+        if item is None:
+            lines = [f"{title_ctx}："]
+            for it in items[:30]:
+                lines.append(f"第 {it.get('number')} 条：{it.get('title')}")
+            if len(items) > 30:
+                lines.append(f"……还有 {len(items) - 30} 条")
+            lines.append("说「第 N 条」并让我讲，我就从这份报告里把那篇正文取出来")
+            return "\n".join(lines)
+        n = item.get("number")
+        title = str(item.get("title") or "")
+        content = str(item.get("content") or "")
+        if not content and item.get("name"):
+            try:
+                p = self.notes_dir / "notes" / str(item.get("name"))
+                if p.is_file():
+                    content = p.read_text(encoding="utf-8")
+            except Exception:
+                content = ""
+        link = str(item.get("link") or "").strip()
+        if link and "://" not in link:
+            link = "https://www.bilibili.com/video/" + link
+        if full:
+            if not content:
+                return f"《{title}》（{day_text} 报告第 {n} 条，编号以发出时快照为准）\n报告快照里没有保存正文。"
+            limit = 6000
+            body = content[:limit]
+            if len(content) > limit:
+                body += f"…（正文较长，以上为前 {limit} 字）"
+            lines = [f"《{title}》全文（{day_text} 报告第 {n} 条，编号以发出时快照为准；照着讲，别编）："]
+            if link:
+                lines.append(f"链接：{link}")
+            tags = "、".join(str(t) for t in (item.get("tags") or []) if t)
+            if tags:
+                lines.append(f"标签：{tags}")
+            lines.append("")
+            lines.append(body)
+            return "\n".join(lines)
+        short = f"第 {n} 条是《{title}》（{day_text} 的报告，编号以发出时快照为准）。要讲内容的话，请带 full=true 再取一次全文。"
+        if link:
+            short += f"\n{link}"
+        return short
+
+    def _answer_realtime_day(self, day_tag: str, q: str, full: bool = False) -> str:
+        day_text = self._day_pretty(day_tag)
+        try:
+            pool = list(self._day_notes(day_tag))
+        except Exception:
+            pool = []
+        if not pool:
+            return f"{day_text} 没有笔记。"
+        q = (q or "").strip().lower()
+        raw_q = q
+        item: Optional[Path] = None
+        item_number = 0
+        if q in _RELATIVE_NOTE_REFS:
+            if len(pool) == 1:
+                item = pool[0]
+                item_number = 1
+            else:
+                q = ""
+        if item is None:
+            idx = _extract_note_index(q)
+            if idx is not None:
+                if idx > len(pool):
+                    return f"{day_text} 目前共 {len(pool)} 条，没有第 {idx} 条（编号按当天学习顺序）。"
+                item = pool[idx - 1]
+                item_number = idx
+        if item is not None:
+            title = item.stem.split("_", 1)[-1]
+            if not full:
+                return f"第 {item_number} 条是《{title}》（{day_text} 的笔记）。要讲内容的话，请带 full=true 再取一次全文。"
+            try:
+                text = item.read_text(encoding="utf-8")
+            except Exception:
+                text = ""
+            if text:
+                return f"《{title}》全文（{day_text} 第 {item_number} 条；照着讲，别编）：\n\n" + text[:6000]
+            return f"第 {item_number} 条是《{title}》，但笔记文件读不出来。"
+        if not q:
+            lines = [f"{day_text} 的笔记共 {len(pool)} 条（按当天学习顺序编号）："]
+            for i, p in enumerate(pool[:30], 1):
+                lines.append(f"第 {i} 条：{p.stem.split('_', 1)[-1]}")
+            if len(pool) > 30:
+                lines.append(f"……还有 {len(pool) - 30} 条")
+            lines.append("说「第N条」并要我讲，我就把那篇正文取出来")
+            return "\n".join(lines)
+        terms = _query_terms(q) or [q]
+        hits: List[str] = []
+        first_text = ""
+        first_title = ""
+        for p in pool:
+            title = p.stem.split("_", 1)[-1]
+            try:
+                text = p.read_text(encoding="utf-8")
+            except Exception:
+                continue
+            low = text.lower()
+            if not all(k in (title + "\n" + low) for k in terms):
+                continue
+            if not first_text:
+                first_text = text
+                first_title = title
+            idxp = -1
+            for k in terms:
+                idxp = low.find(k)
+                if idxp >= 0:
+                    break
+            if idxp >= 0:
+                snippet = text[max(0, idxp - 40) : idxp + 80].replace("\n", " ")
+                hits.append(f"· {title}\n  …{snippet}…")
+            else:
+                hits.append(f"· {title}\n  …{text[:140].replace(chr(10), ' ')}…")
+            if len(hits) >= 5 and not full:
+                break
+        if not hits:
+            return f"{day_text} 的笔记里没找到「{raw_q}」。"
+        if full and first_text:
+            return f"《{first_title}》全文（{day_text}；照着讲，别编）：\n\n" + first_text[:6000]
+        return "找到这些：\n" + "\n".join(hits)
+
+    def _search_notes_global(self, q: str, full: bool = False) -> str:
+        files = [p for p in self._notes_files() if p.name != "index.md"]
+        q = (q or "").strip().lower()
+        if not q:
+            return "笔记里没找到「」。"
+        terms = _query_terms(q) or [q]
+        hits = []
+        for p in files[:800]:
+            title = p.stem.split("_", 1)[-1]
+            try:
+                text = p.read_text(encoding="utf-8")
+            except Exception:
+                continue
+            low = text.lower()
+            if not all(k in (title + "\n" + low) for k in terms):
+                continue
+            if full:
+                return f"《{title}》全文（照着讲，别编）：\n\n" + text[:2200]
+            idx = -1
+            for k in terms:
+                idx = low.find(k)
+                if idx >= 0:
+                    break
+            if idx >= 0:
+                snippet = text[max(0, idx - 40) : idx + 80].replace("\n", " ")
+                hits.append(f"· {title}\n  …{snippet}…")
+            else:
+                hits.append(f"· {title}\n  …{text[:140].replace(chr(10), ' ')}…")
+            if len(hits) >= 5:
+                break
+        if not hits:
+            return f"笔记里没找到「{q}」。"
+        return "找到这些：\n" + "\n".join(hits)
+
+    def _cmd_notes(
+        self,
+        arg: str,
+        full: bool = False,
+        *,
+        report_id: str = "",
+        date: str = "",
+        umo: str = "",
+        utterance: str = "",
+    ) -> str:
+        q = (arg or "").strip().lower()
+        utt = (utterance or "").strip()
+        q_report = _looks_like_report_reference(utt) or _looks_like_report_reference(q)
+        q_note = _looks_like_note_reference(utt) or (bool(q) and _looks_like_note_reference(q))
+        rid = str(report_id or "").strip()
+        if rid:
+            snap = self._load_report_snapshot(rid)
+            if not snap or str(snap.get("status") or "") != "sent":
+                return (
+                    f"找不到报告「{rid}」，可能已经过了保留期。"
+                    "可以按日期查（比如「昨天的报告」），或发 /bili 日报 生成一份新的。"
+                )
+            snap_umo = str(snap.get("umo") or "")
+            if snap_umo != str(umo or ""):
+                return "这份报告属于别的会话，不能在这里查看。"
+            return self._answer_from_report_snapshot(snap, q, full=full)
+        date_raw = str(date or "").strip()
+        if date_raw:
+            day_tag = _parse_day_arg(date_raw)
+            if not day_tag:
+                return f"没看懂日期「{date_raw}」，用 2026-12-20、12月20日、今天、昨天 这种格式。"
+            snap = self._latest_report_for_day(umo, day_tag) if umo else None
+            if snap is not None and not (q_note and not q_report):
+                return self._answer_from_report_snapshot(snap, q, full=full)
+            return self._answer_realtime_day(day_tag, q, full=full)
+        latest = self._latest_report_for_umo(umo) if umo else None
+        if latest is not None and not (q_note and not q_report):
+            return self._answer_from_report_snapshot(latest, q, full=full)
         files = [p for p in self._notes_files() if p.name != "index.md"]
         if not files:
             return "还没有笔记，先发 /bili 学 让我去看一个。"
-        q = (arg or "").strip().lower()
         _tag = datetime.now().strftime("%Y%m%d")
         _num_day, _num_pool = self._numbering_pool()
         _num_map = {p.name: i for i, p in enumerate(_num_pool, 1)}
@@ -3791,7 +4696,7 @@ class BiliLearningPlugin(Star):
                 else f"{_num_day[:4]}-{_num_day[4:6]}-{_num_day[6:]}"
             )
 
-        if q in ("那条", "那一条", "这条", "这个", "它", "那篇", "刚才那条", "刚刚那条", "上面那条", "刚说的", "刚才说的"):
+        if q in _RELATIVE_NOTE_REFS:
             if len(_last_items) == 1:
                 _it = _last_items[0]
                 _n = _num_map.get(str(_it.get("name") or ""))
@@ -3818,24 +4723,11 @@ class BiliLearningPlugin(Star):
                 q = ""
             else:
                 return "刚才那条我这边对不上号了，说个关键词或「第 N 条」吧。"
-        m_idx = re.fullmatch(r"第?\s*([0-9０-９]{1,4}|[一二三四五六七八九十]{1,3})\s*条?", q)
-        if m_idx:
-            _raw_n = m_idx.group(1).translate(str.maketrans("０１２３４５６７８９", "0123456789"))
-            _cn = {"一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10}
-            if _raw_n.isdigit():
-                _n = int(_raw_n)
-            elif _raw_n == "十":
-                _n = 10
-            elif _raw_n.startswith("十"):
-                _n = 10 + _cn.get(_raw_n[1:], 0)
-            elif "十" in _raw_n:
-                _a, _, _b = _raw_n.partition("十")
-                _n = _cn.get(_a, 0) * 10 + (_cn.get(_b, 0) if _b else 0)
-            else:
-                _n = _cn.get(_raw_n, 0)
+        _n = _extract_note_index(q)
+        if _n is not None:
             _p = self._note_by_number(_n)
             if _p is None:
-                return f"没有第 {_n} 条笔记（{_day_text()}目前共 {len(_num_pool)} 条，编号按当天的学习顺序重新排）。"
+                return f"没有第 {_n} 条笔记（{_day_text()}目前共 {len(_num_pool)} 条，编号按当天的学习顺序）。"
             _title = _p.stem.split("_", 1)[-1]
             try:
                 _text = _p.read_text(encoding="utf-8")
@@ -3847,50 +4739,14 @@ class BiliLearningPlugin(Star):
         if not q:
             if not _num_pool:
                 return "还没有笔记，先发 /bili 学 让我去看一个。"
-            lines = [f"{_day_text()}的笔记共 {len(_num_pool)} 条（按当天学习顺序编号，与日报图一致）："]
+            lines = [f"{_day_text()}的笔记共 {len(_num_pool)} 条（按当天学习顺序编号）："]
             for _i, _p in enumerate(_num_pool[:30], 1):
                 lines.append(f"第 {_i} 条：{_p.stem.split('_', 1)[-1]}")
             if len(_num_pool) > 30:
                 lines.append(f"……还有 {len(_num_pool) - 30} 条")
             lines.append("说「第N条」并要我讲，我就把那篇正文取出来")
             return "\n".join(lines)
-        hits = []
-        for p in files[:800]:
-            try:
-                text = p.read_text(encoding="utf-8")
-            except Exception:
-                continue
-            low = text.lower()
-            idx = low.find(q)
-            if idx >= 0:
-                snippet = text[max(0, idx - 40) : idx + 80].replace("\n", " ")
-                hits.append(f"· {p.stem.split('_', 1)[-1]}\n  …{snippet}…")
-            if len(hits) >= 5:
-                break
-        if not hits:
-            # 宽松一点：按标题再找一次
-            for p in files[:800]:
-                title = p.stem.split("_", 1)[-1]
-                if q and q in title.lower():
-                    try:
-                        text = p.read_text(encoding="utf-8")
-                    except Exception:
-                        continue
-                    if full:
-                        return f"《{title}》全文（照着讲，别编）：\n\n" + text[:2200]
-                    return f"· {title}\n  …{text[:140].replace(chr(10), ' ')}…"
-            return f"笔记里没找到「{arg}」。"
-        if full:
-            # 命中就把第一篇的正文整篇给她，让她照着讲
-            for p in files[:800]:
-                try:
-                    text = p.read_text(encoding="utf-8")
-                except Exception:
-                    continue
-                if q in text.lower():
-                    title = p.stem.split("_", 1)[-1]
-                    return f"《{title}》全文（照着讲，别编）：\n\n" + text[:2200]
-        return "找到这些：\n" + "\n".join(hits)
+        return self._search_notes_global(q, full=full)
 
     def _cmd_report(self, arg: str) -> str:
         files = self._notes_files()
@@ -4591,16 +5447,38 @@ class BiliLearningPlugin(Star):
 
     @filter.llm_tool(name="bili_notes")
     async def bili_notes(
-        self, event: AstrMessageEvent, query: str = "", full: bool = False
+        self,
+        event: AstrMessageEvent,
+        query: str = "",
+        full: bool = False,
+        report_id: str = "",
+        date: str = "",
     ) -> str:
-        """在自己写过的 B 站学习笔记中检索，回忆以前看过的内容。
+        """在自己写过的 B 站学习笔记和发过的学习报告里检索，回忆以前看过的内容。
         Args:
-            query(string): 检索关键词（歌名、番名、UP 主或任意词）；用户提到「第 15 条」时填数字 15；留空时列出带序号的笔记清单
-            full(boolean): 用户要讲、念、复述或聊聊某篇笔记时填 true，才能拿到整篇正文
+            query(string): 检索关键词（歌名、番名、UP 主或任意词）；用户提到「第 15 条」时填数字 15 或「第15条」；留空时列出最近报告或当天笔记的编号清单
+            full(boolean): 用户要讲、念、复述或聊聊某条内容时填 true，才能拿到那篇正文
+            report_id(string): 要查的学习报告 ID（如 rpt-20261220-224036-a1b2）。用户指的是刚发/以前的某份报告，或上下文/提示里给出了 report_id 时填；用户明确说「笔记」（不是报告）时留空
+            date(string): 报告或笔记的日期，支持 2026-12-20、12月20日、今天、昨天、前天。用户提到某天时填；留空且没给 report_id 时默认查本会话最近一份报告，再没有就按当天实时笔记
         """
         if not self._is_admin(event):
             return f"这个只有{self._master_title()}能操作哦～"
-        return self._cmd_notes(query, full=full)
+        try:
+            umo = str(event.unified_msg_origin or "")
+        except Exception:
+            umo = ""
+        try:
+            utterance = str(event.message_str or "")
+        except Exception:
+            utterance = ""
+        return self._cmd_notes(
+            query,
+            full=full,
+            report_id=report_id,
+            date=date,
+            umo=umo,
+            utterance=utterance,
+        )
 
     @filter.llm_tool(name="bili_daily")
     async def bili_daily(self, event: AstrMessageEvent, full: bool = False) -> str:
@@ -4612,11 +5490,14 @@ class BiliLearningPlugin(Star):
             return f"这个只有{self._master_title()}能操作哦～"
         # 直接发出去：一句话 + 图，模型经常会把清单压成「十三篇全在这了」，所以不交给它转述
         try:
-            await self._send_daily(event, full=bool(full))
-            return "（汇总的一句话和图片都已经直接发出去了，你不用再复述清单，最多补一句收尾）"
+            sent = await self._send_daily(event, full=bool(full), source="tool")
+            if sent:
+                return "（汇总的一句话和图片都已经直接发出去了，你不用再复述清单，最多补一句收尾）"
+            text = self._build_daily_report(limit=999 if full else 5)
+            return text or "（今天还没有可汇总的内容。）"
         except Exception as exc:
             logger.warning(f"[bili] 直接发汇总失败，改为返回文本: {exc!r}")
-            return self._build_daily_report(limit=999 if full else 5)
+            return self._build_daily_report(limit=999 if full else 5) or "（今天还没有可汇总的内容。）"
 
     # ── 触发判定（纯函数，便于单测；钩子只负责注入）──────────────────────
     def _nudge_target_ok(self, event: AstrMessageEvent) -> bool:
@@ -4647,49 +5528,116 @@ class BiliLearningPlugin(Star):
         except Exception:
             pass
 
+    def _report_followup_hint(self, snapshot: dict) -> str:
+        day_text = str(snapshot.get("date_text") or self._day_pretty(str(snapshot.get("date") or "")))
+        rid = str(snapshot.get("report_id") or "")
+        items = snapshot.get("items") or []
+        sent_at = str(snapshot.get("sent_at") or "")
+        stamp = sent_at[11:16] if len(sent_at) >= 16 and "T" in sent_at else ""
+        return (
+            f"\n\n【本会话刚发过的学习报告】{day_text} 的报告（report_id: {rid}，共 {len(items)} 条"
+            + (f"，{stamp} 发出" if stamp else "")
+            + "）。如果这条消息是在接着聊报告里的编号（哪怕只说「3」「第三条」「那条」）、"
+            "报告里的某期视频，或问「最上心」「最值得看」「总结」这类概览，"
+            f"请先调用 bili_notes 工具，参数 report_id=\"{rid}\"、query 填用户说的编号或关键词、full=true，"
+            "拿到正文或报告概览后再回答。如果用户明确在说作业、规则、合同等别的清单，就不要调用这个工具，"
+            "拿不准就反问是「作业第几条」还是「日报第几条」。"
+        )
+
     @filter.on_llm_request(priority=9998)
     async def bili_notes_full_reminder(self, event: AstrMessageEvent, request) -> None:
-        """用户要讲、念或复述笔记内容时，提醒模型本轮调用 bili_notes(full=true) 获取正文。"""
+        """用户要讲、念或复述笔记/已发报告内容时，提醒模型调用 bili_notes。"""
         try:
             text = (event.message_str or "").strip()
         except Exception:
             return
         if not self._nudge_target_ok(event):
             return
-        if not _should_nudge_notes(text):
+        if _should_nudge_daily(text):
             return
-        _m_idx = re.search(r"第\s*[0-9]{1,3}\s*条", text)
-        # 用 request 上的标记去重：system_prompt 里可能残留上一轮注入的旧提示，不能据此跳过
-        if getattr(request, "_bili_notes_nudged", False):
+        explicit = _should_nudge_notes(text)
+        if not explicit and not _looks_like_report_followup(text):
             return
+        try:
+            umo = str(event.unified_msg_origin or "")
+        except Exception:
+            umo = ""
+        latest = self._latest_report_for_umo(umo) if umo else None
+        within = self._report_followup_active(latest)
+        if not within and not explicit:
+            return
+        if getattr(request, "_bili_report_hint_injected", False) or getattr(request, "_bili_notes_nudged", False):
+            return
+        try:
+            if getattr(event, "_bili_report_hint_turn", False):
+                return
+        except Exception:
+            pass
+        setattr(request, "_bili_report_hint_injected", True)
         setattr(request, "_bili_notes_nudged", True)
-        logger.info(f"[bili] notes 提示注入：{text!r}")
+        try:
+            setattr(event, "_bili_report_hint_turn", True)
+        except Exception:
+            pass
+        if not explicit:
+            if latest is not None and within:
+                self._append_temp_hint(request, self._report_followup_hint(latest))
+                logger.info(
+                    f"[bili] report 上下文提示注入：report_id={latest.get('report_id')} "
+                    f"umo={umo} window={within} text={text!r}"
+                )
+            return
+        date_tag = _parse_date_expression(text)
+        is_note_ref = _looks_like_note_reference(text)
+        snap_for_hint: Optional[dict] = None
+        if not is_note_ref:
+            if date_tag:
+                snap_for_hint = self._latest_report_for_day(umo, date_tag) if umo else None
+            else:
+                snap_for_hint = latest
+        rid = str(snap_for_hint.get("report_id") or "") if snap_for_hint else ""
+        _m_idx = _NOTE_INDEX_FIND_RE.search(text)
+        probe_q = ""
         if _m_idx:
-            _num = re.sub(r"[^0-9]", "", _m_idx.group(0))
-            _body = ""
-            try:
-                _n0 = int(_num) if _num.isdigit() else 0
-                _fp = self._note_by_number(_n0)
-                if _fp is not None:
-                    _txt = _fp.read_text(encoding="utf-8")
-                    _body = "\n\n【兜底正文（仅当工具调用失败时才参考，正常情况别照念）】\n《" + _fp.stem.split("_", 1)[-1] + "》\n" + _txt[:2000]
-            except Exception:
-                _body = ""
-            _hint = (
-                "\n\n【这一轮必须调用工具】用户说的「" + _m_idx.group(0) + "」指当天笔记列表里的第 "
-                + (_num or "?") + " 条。"
-                "请先调用 bili_notes（query 填那个数字、full 设成 true）。"
-                "拿到工具结果后，只用三句话讲：①一句话说这是哪条视频；②挑一个最有意思的点；③一句你自己的吐槽。总共不超过 120 字，不分段、不列点、不念原文。不要说自己讲不了、也不要让他发原件。"
-                "必须先调用 bili_notes 再回答；不要延续上一轮聊过的内容。"
-                + _body
-            )
+            probe_q = _m_idx.group(0)
+        elif any(k in text for k in ("刚才那条", "刚刚那条", "上面那条", "刚说的", "那条", "那一条")):
+            probe_q = "那条"
         else:
-            _hint = (
-                "\n\n【这一轮必须调用工具】用户要你讲某篇笔记的内容。"
-                "请调用 bili_notes 工具（query 填歌名/番名等关键词，full 设成 true）拿到正文，"
-                "再照着正文自然地讲给他听，不要说自己讲不了、也不要让他发原件。"
+            probe_q = text
+        args = []
+        if rid:
+            args.append(f'report_id="{rid}"')
+        elif date_tag:
+            args.append(f'date="{self._day_pretty(date_tag)}"')
+        if probe_q:
+            safe_q = probe_q.replace('"', "'").replace("\n", " ").strip()[:80]
+            args.append(f'query="{safe_q}"')
+        args.append("full=true")
+        hint = (
+            "\n\n【这一轮必须调用工具】用户在问学习报告/笔记里的内容。"
+            "请先调用 bili_notes（" + "，".join(args) + "）拿到结果再自然作答；"
+            "不要猜、不要说自己看不了、也不要让他发原件。"
+        )
+        if is_note_ref:
+            hint += "用户明确说的是「笔记」不是「报告」，按当天实时笔记列表查，不要套用旧报告的编号。"
+        probe_body = ""
+        try:
+            probe = self._cmd_notes(
+                probe_q,
+                full=True,
+                date=(date_tag if date_tag else ""),
+                umo=umo,
+                utterance=text,
             )
-        self._append_temp_hint(request, _hint)
+            if probe and not probe.startswith(("找不到", "笔记里没找到", "这份", "没有第", "没看懂日期", "还没有笔记")):
+                if "说「第 N 条」" not in probe and "没有笔记" not in probe:
+                    probe_body = probe[:2400] + ("…（已截断）" if len(probe) > 2400 else "")
+        except Exception:
+            probe_body = ""
+        if probe_body:
+            hint += "\n\n【兜底内容（仅当工具调用失败时才参考，正常情况先调用 bili_notes）】\n" + probe_body
+        self._append_temp_hint(request, hint)
+        logger.info(f"[bili] notes 提示注入：{text!r}")
 
     @filter.on_llm_request(priority=9999)
     async def bili_daily_reminder(self, event: AstrMessageEvent, request) -> None:
