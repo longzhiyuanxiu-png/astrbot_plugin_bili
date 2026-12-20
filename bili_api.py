@@ -90,21 +90,32 @@ class BiliAPI:
         （曾经因为 ensure_buvid 在未 load 的实例上保存，把 SESSDATA 冲掉过）。"""
         self.cookie_path.parent.mkdir(parents=True, exist_ok=True)
         old: dict = {}
+        old_meta: dict = {}
         try:
             if self.cookie_path.exists():
                 data = json.loads(self.cookie_path.read_text(encoding="utf-8"))
-                if isinstance(data, dict) and isinstance(data.get("cookies"), dict):
-                    old = {k: str(v) for k, v in data["cookies"].items() if v}
+                if isinstance(data, dict):
+                    old_meta = data
+                    if isinstance(data.get("cookies"), dict):
+                        old = {k: str(v) for k, v in data["cookies"].items() if v}
         except Exception:
             old = {}
+            old_meta = {}
         merged = dict(old)
         merged.update({k: v for k, v in self.cookies.items() if v})
         if old.get("SESSDATA") and not self.cookies.get("SESSDATA"):
             merged["SESSDATA"] = old["SESSDATA"]
             if old.get("bili_jct") and not self.cookies.get("bili_jct"):
                 merged["bili_jct"] = old["bili_jct"]
-        if not self.uname and isinstance(old, dict):
-            pass
+        if not self.uname and old_meta.get("uname"):
+            self.uname = str(old_meta["uname"])
+        if not self.mid and old_meta.get("mid"):
+            self.mid = str(old_meta["mid"])
+        if not self.login_time and old_meta.get("login_time"):
+            try:
+                self.login_time = int(old_meta["login_time"])
+            except Exception:
+                pass
         payload = {
             "cookies": merged,
             "login_time": self.login_time or int(time.time()),
@@ -587,7 +598,13 @@ class BiliAPI:
         subs = (((data.get("data") or {}).get("subtitle") or {}).get("subtitles")) or []
         if not subs:
             return ""
-        url = subs[0].get("subtitle_url") or ""
+        def _rank(item):
+            lan = str(item.get("lan") or "").lower()
+            zh = lan.startswith("zh") or lan.startswith("ai-zh")
+            ai = lan.startswith("ai-") or bool(item.get("ai_type"))
+            return (0 if zh else 1, 1 if ai else 0)
+        chosen = min(subs, key=_rank)
+        url = chosen.get("subtitle_url") or ""
         if url.startswith("//"):
             url = "https:" + url
         if not url:
@@ -776,6 +793,10 @@ class BiliAPI:
         ) as client:
             resp = await client.post(url, data=payload)
             try:
-                return resp.json()
+                data = resp.json()
             except Exception:
-                return {"code": -1, "message": f"非JSON响应 HTTP {resp.status_code}"}
+                data = {"code": -1, "message": f"非JSON响应 HTTP {resp.status_code}"}
+            if not isinstance(data, dict):
+                data = {"code": -1, "message": "响应格式异常"}
+            self._watch_risk(data.get("code"), data.get("message") or "")
+            return data

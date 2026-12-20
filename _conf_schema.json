@@ -51,13 +51,13 @@
         "type": "bool",
         "description": "开独立面板网页",
         "default": true,
-        "hint": "打开后额外启动独立网页；关掉时仍可在 AstrBot 的「B站学习」插件页使用"
+        "hint": "打开后额外启动独立网页；仅监听本机，访问需在 QQ 发 /bili 面板 获取带令牌链接；关掉时仍可在 AstrBot 的「B站学习」插件页使用"
       },
       "panel_web_port": {
         "type": "int",
         "description": "独立面板端口",
         "default": 4123,
-        "hint": "浏览器访问 http://127.0.0.1:端口；端口冲突就换一个"
+        "hint": "浏览器访问 http://127.0.0.1:端口；先在 QQ 发 /bili 面板 获取带令牌链接；端口冲突就换一个"
       }
     }
   },
@@ -310,7 +310,7 @@
       },
       "whisper_threads": {
         "type": "int",
-        "description": "转写用几个 CPU 线程（0=自动，约核数的四分之一，最多 8 个）",
+        "description": "转写用几个 CPU 线程（0=自动，约核数的一半，最多 16 个）",
         "hint": "0=自动（CPU 核数的一半，最多 16 线程）；机器好可以直接填 16、24、32",
         "default": 0
       },

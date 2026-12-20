@@ -1172,7 +1172,7 @@ function renderNotes(){
     var num = n.number ? '<span class="no">#' + esc(String(n.number)) + '</span>' : '';
     return '<div class="note" data-name="' + esc(n.name) + '">' +
       '<div class="t">' + num + highlight(n.title, query) + '</div>' +
-      '<div class="m"><span class="oi-time">' + fdate(n.mtime) + '</span>' + (n.pub && n.pub !== '—' ? '<span class="oi-time oi-pub">发布 ' + n.pub + '</span>' : '') + '<span class="oi-time">' + (n.size/1024).toFixed(1) + ' KB</span></div>' +
+      '<div class="m"><span class="oi-time">' + fdate(n.mtime) + '</span>' + (n.pub && n.pub !== '—' ? '<span class="oi-time oi-pub">发布 ' + esc(n.pub) + '</span>' : '') + '<span class="oi-time">' + (n.size/1024).toFixed(1) + ' KB</span></div>' +
       (line2 ? '<div class="tgline">' + line2 + '</div>' : '') + '</div>';
   }).join("");
   var pager = $("notesPager");
@@ -1349,8 +1349,8 @@ async function openLogin(){
   wrap.innerHTML = '<div class="qrskeleton">正在生成二维码…</div>';
   var r = await call("POST", "login_qr", {});
   if (!r || r.ok === false) { wrap.innerHTML = '<div class="qrskeleton">生成失败，稍后再试</div>'; msg.textContent = (r && r.error) || "拿不到二维码"; return; }
-  if (r.logged_in) { wrap.innerHTML = '<div class="qrskeleton">已经是登录状态：' + (r.uname || "") + '</div>'; return; }
-  if (r.qr) { wrap.innerHTML = '<img alt="B站登录二维码" src="' + r.qr + '">'; } else { wrap.innerHTML = '<div class="qrskeleton">二维码渲染失败</div>'; }
+  if (r.logged_in) { wrap.innerHTML = '<div class="qrskeleton">已经是登录状态：' + esc(r.uname || "") + '</div>'; return; }
+  if (r.qr) { wrap.innerHTML = '<img alt="B站登录二维码" src="' + esc(r.qr) + '">'; } else { wrap.innerHTML = '<div class="qrskeleton">二维码渲染失败</div>'; }
   if (LOGIN_TIMER) clearInterval(LOGIN_TIMER);
   LOGIN_TIMER = setInterval(async function(){
     var st = await call("GET", "login_status");

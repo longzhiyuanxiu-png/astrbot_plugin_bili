@@ -4,11 +4,14 @@
 """
 from __future__ import annotations
 import asyncio
+import hmac
 import inspect
 import json
 import os
 import random
 import re
+import secrets
+import shutil
 import sys
 import time
 import uuid
@@ -146,7 +149,7 @@ class _FlatConfig(dict):
     def save_config(self):
         return self.raw.save_config()
 
-@register(PLUGIN_NAME, "CHENHUIJIE", DESC, "0.1.0", "")
+@register(PLUGIN_NAME, "CHENHUIJIE", DESC, "1.0.3", "")
 class BiliLearningPlugin(Star):
     """B站自主学习插件。"""
 
@@ -179,6 +182,8 @@ class BiliLearningPlugin(Star):
         if self.api.load():
             logger.info(f"[bili] 已载入本地登录态：{self.api.uname or '未知'} ({self.api.mid or '-'})")
         self.state = self._load_state()
+        if not self.state.get("panel_token"):
+            self.state["panel_token"] = secrets.token_urlsafe(32)
         # 实例标记：只有最新启动的实例才有权写 state / 跑后台循环
         self._instance_id = uuid.uuid4().hex[:8]
         self._superseded = False
@@ -260,15 +265,62 @@ class BiliLearningPlugin(Star):
                 self._panel_web_task = None
 
     # -------------------------------------------------------------- 独立面板（脱离 AstrBot 后台）
+    def _panel_token(self) -> str:
+        token = str(self.state.get("panel_token") or "")
+        if not token:
+            token = secrets.token_urlsafe(32)
+            self.state["panel_token"] = token
+            self._save_state()
+        return token
+
+    def _panel_request_authorized(self, request) -> bool:
+        expected = self._panel_token()
+        candidates = []
+        try:
+            auth = str(request.headers.get("Authorization") or "").strip()
+            if auth.lower().startswith("bearer "):
+                candidates.append(auth[7:].strip())
+            candidates.append(str(request.query.get("token") or "").strip())
+            candidates.append(str(request.cookies.get("bili_panel_token") or "").strip())
+        except Exception:
+            return False
+        return any(
+            value and hmac.compare_digest(value, expected)
+            for value in candidates
+        )
+
+    def _panel_cookie(self, response) -> None:
+        try:
+            response.set_cookie(
+                "bili_panel_token",
+                self._panel_token(),
+                max_age=180 * 86400,
+                httponly=True,
+                samesite="Strict",
+                path="/",
+            )
+        except Exception:
+            pass
+
     async def _panel_web_page(self, request):
         from aiohttp import web
 
+        if not self._panel_request_authorized(request):
+            return web.Response(
+                text="未授权：请在 QQ 里发送 /bili 面板 获取带访问令牌的链接。",
+                status=401,
+                content_type="text/plain",
+                charset="utf-8",
+            )
         html_path = Path(__file__).parent / "views" / "panel" / "index.html"
         try:
             html = html_path.read_text(encoding="utf-8")
         except Exception as exc:
             return web.Response(text=f"读不到页面文件：{exc}", status=500)
-        return web.Response(text=html, content_type="text/html", charset="utf-8")
+        response = web.Response(text=html, content_type="text/html", charset="utf-8")
+        self._panel_cookie(response)
+        response.headers["Referrer-Policy"] = "no-referrer"
+        return response
 
     async def _panel_dispatch(self, ep: str = "", **kwargs) -> dict:
         """AstrBot 插件页面的兜底分发：/{plugin}/<ep> -> _panel_<ep>。"""
@@ -279,9 +331,18 @@ class BiliLearningPlugin(Star):
         if not callable(handler):
             return {"ok": False, "error": f"未知接口: {name}", "data": {}}
         payload: Dict[str, Any] = {}
+        params: Dict[str, Any] = {}
         try:
             from astrbot.api.web import request as _req
 
+            raw_query = getattr(_req, "query", None)
+            if raw_query:
+                for key in raw_query:
+                    try:
+                        values = raw_query.getall(key)
+                        params[str(key)] = values if len(values) > 1 else values[0]
+                    except Exception:
+                        params[str(key)] = raw_query.get(key)
             if str(getattr(_req, "method", "") or "").upper() == "POST":
                 data = await _req.json({})
                 if isinstance(data, dict):
@@ -289,12 +350,21 @@ class BiliLearningPlugin(Star):
         except Exception as exc:
             logger.debug(f"[bili] 读取请求体失败: {exc!r}")
         try:
-            out = handler(payload=payload)
-            if inspect.isawaitable(out):
-                out = await out
-            return out if isinstance(out, dict) else {"ok": True, "data": out}
-        except TypeError:
-            out = handler()
+            sig_params = inspect.signature(handler).parameters
+            accepts_kwargs = any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in sig_params.values()
+            )
+            call_kwargs: Dict[str, Any] = {}
+            if accepts_kwargs:
+                call_kwargs.update(params)
+                call_kwargs["payload"] = payload
+            else:
+                if "payload" in sig_params:
+                    call_kwargs["payload"] = payload
+                for key in sig_params:
+                    if key in params:
+                        call_kwargs[key] = params[key]
+            out = handler(**call_kwargs)
             if inspect.isawaitable(out):
                 out = await out
             return out if isinstance(out, dict) else {"ok": True, "data": out}
@@ -305,6 +375,11 @@ class BiliLearningPlugin(Star):
     async def _panel_web_dispatch(self, request):
         from aiohttp import web
 
+        if not self._panel_request_authorized(request):
+            return web.json_response(
+                {"status": "error", "message": "未授权", "data": {}},
+                status=401,
+            )
         ep = str(request.match_info.get("ep") or "").strip()
         handler = getattr(self, f"_panel_{ep}", None)
         if not handler or ep.startswith("web_"):
@@ -322,7 +397,11 @@ class BiliLearningPlugin(Star):
         except Exception as exc:
             logger.warning(f"[bili] 独立面板接口 {ep} 出错: {exc!r}")
             result = {"ok": False, "error": str(exc), "data": {}}
-        return web.json_response(result if isinstance(result, dict) else {"ok": True, "data": result})
+        response = web.json_response(
+            result if isinstance(result, dict) else {"ok": True, "data": result}
+        )
+        self._panel_cookie(response)
+        return response
 
     async def _start_panel_web(self) -> None:
         try:
@@ -2072,13 +2151,16 @@ class BiliLearningPlugin(Star):
         self, event: AstrMessageEvent
     ) -> AsyncGenerator[MessageEventResult, None]:
         sub, arg = self._split_sub(event.message_str)
-        # 记住最近说话的会话，定时学习结束后往这里汇报
-        if event.unified_msg_origin:
-            self.state["share_umo"] = event.unified_msg_origin
-            self._save_state()
         if not sub or sub in ("帮助", "help", "?"):
             yield event.plain_result(self._help_text())
             return
+        if not self._is_admin(event):
+            yield event.plain_result(f"这个只有{self._master_title()}能操作哦～")
+            return
+        # 只有管理员的操作才会更新汇报会话，避免群里其他人改走汇报目的地
+        if event.unified_msg_origin:
+            self.state["share_umo"] = event.unified_msg_origin
+            self._save_state()
         if sub in ("登录", "login", "扫码"):
             async for r in self._cmd_login(event):
                 yield r
@@ -2091,9 +2173,8 @@ class BiliLearningPlugin(Star):
             async for r in self._cmd_status(event):
                 yield r
             return
-        # 以下命令只允许管理员
-        if not self._is_admin(event):
-            yield event.plain_result(f"这个只有{self._master_title()}能操作哦～")
+        if sub in ("面板", "panel", "网页"):
+            yield event.plain_result(self._cmd_panel())
             return
         if sub in ("暂停", "pause"):
             self.state["paused"] = True
@@ -2190,6 +2271,9 @@ class BiliLearningPlugin(Star):
     async def _cmd_login(
         self, event: AstrMessageEvent
     ) -> AsyncGenerator[MessageEventResult, None]:
+        if not self._is_admin(event):
+            yield event.plain_result(f"这个只有{self._master_title()}能操作哦～")
+            return
         if self.api.logged_in:
             info = await self.api.nav()
             if info.get("is_login"):
@@ -2268,10 +2352,30 @@ class BiliLearningPlugin(Star):
         self._log("已清除本地登录态")
         yield event.plain_result("好，本地登录态清掉了，重新 /bili 登录 可以换号。")
 
+    def _cmd_panel(self) -> str:
+        if getattr(self, "_panel_web_runner", None) is None:
+            return (
+                "独立面板没启动（可能端口被占用，或已在设置里关闭）；"
+                "可以先用 AstrBot 里的「B站学习」页面。"
+            )
+        try:
+            port = int(self.config.get("panel_web_port", 4123) or 4123)
+        except Exception:
+            port = 4123
+        url = f"http://127.0.0.1:{port}/?token={self._panel_token()}"
+        return (
+            "B站学习面板（仅本机访问）：\n"
+            + url
+            + "\n这个链接带访问令牌，别转发给别人；需要时再发 /bili 面板 获取。"
+        )
+
     # -------------------------------------------------------------------- 状态
     async def _cmd_status(
         self, event: AstrMessageEvent
     ) -> AsyncGenerator[MessageEventResult, None]:
+        if not self._is_admin(event):
+            yield event.plain_result(f"这个只有{self._master_title()}能操作哦～")
+            return
         lines = ["📺 B站学习状态"]
         if self.api.logged_in:
             info = await self.api.nav()
@@ -3490,10 +3594,13 @@ class BiliLearningPlugin(Star):
     def _help_text(self) -> str:
         return (
             "📺 B站学习命令\n"
-            "/bili 学 [关键词] · 现在就看一个、写笔记\n"            "/bili 重跑 BV号 [-w] [-s] · 重跑指定视频（-w 写笔记，-s 发私信）\n"            "/bili 日报 [全部] · 现在就把今天学的东西汇总发给我（加「全部」列全）\n"
+            "/bili 学 [关键词] · 现在就看一个、写笔记\n"
+            "/bili 重跑 BV号 [-w] [-s] · 重跑指定视频（-w 写笔记，-s 发私信）\n"
+            "/bili 日报 [全部] · 现在就把今天学的东西汇总发给我（加「全部」列全）\n"
             "/bili 模式 日报|即时 · 平时攒着晚上说，还是每学一个就说\n"
             "/bili 登录 · 扫码登录小号\n"
             "/bili 状态 · 看账号、开关、今天用量\n"
+            "/bili 面板 · 打开本机独立面板（带访问令牌）\n"
             "/bili 暂停 · /bili 继续\n"
             "/bili 兴趣 [+主题|-主题]\n"
             "/bili 权重 主题 2.6 · 直接调某个兴趣的权重（删=去掉）\n"
@@ -3502,7 +3609,7 @@ class BiliLearningPlugin(Star):
             "/bili 日志 [条数]\n"
             "/bili 笔记 [关键词] · 翻旧笔记\n"
             "/bili 报告 [天数] · 最近的学习统计\n"
-                "/bili 复习 · 抽一篇旧笔记考考你\n"
+            "/bili 复习 · 抽一篇旧笔记考考你\n"
             "/bili 索引 · 重建笔记索引（notes/index.md）\n"
             "/bili 私信 [内容] · 不带内容就把最近看过的视频分享到你B站私信\n"
             "/bili 退出登录 · 清掉本地登录态\n"
@@ -3840,6 +3947,11 @@ class BiliLearningPlugin(Star):
             )
             return
         text = (arg or "").strip()
+        dm = self.state.setdefault("dm", {}).setdefault(self._today(), 0)
+        limit = int(self.config.get("bili_dm_daily_limit", 5) or 5)
+        if dm >= limit:
+            yield event.plain_result(f"今天已经私信你 {dm} 条了，明天再说吧。")
+            return
         if not text:
             last = self.state.get("last_video") or {}
             if last.get("bvid"):
@@ -3852,7 +3964,7 @@ class BiliLearningPlugin(Star):
                 if not res.get("ok"):
                     yield event.plain_result(f"私信没发出去：{res.get('error')}")
                     return
-                self.state.setdefault("dm", {})[self._today()] = dm + 1
+                self.state["dm"][self._today()] = dm + 1
                 self._save_state()
                 self._log(f"用B站私信分享了视频《{last.get('title')}》")
                 yield event.plain_result(
@@ -3860,11 +3972,6 @@ class BiliLearningPlugin(Star):
                 )
                 return
             yield event.plain_result("我最近还没看视频呢，先发 /bili 学 让我看一个？")
-            return
-        dm = self.state.setdefault("dm", {}).setdefault(self._today(), 0)
-        limit = int(self.config.get("bili_dm_daily_limit", 5) or 5)
-        if dm >= limit:
-            yield event.plain_result(f"今天已经私信你 {dm} 条了，明天再说吧。")
             return
         res = await self.api.send_dm(int(target), text[:900])
         if not res.get("ok"):
@@ -4491,6 +4598,8 @@ class BiliLearningPlugin(Star):
             query(string): 检索关键词（歌名、番名、UP 主或任意词）；用户提到「第 15 条」时填数字 15；留空时列出带序号的笔记清单
             full(boolean): 用户要讲、念、复述或聊聊某篇笔记时填 true，才能拿到整篇正文
         """
+        if not self._is_admin(event):
+            return f"这个只有{self._master_title()}能操作哦～"
         return self._cmd_notes(query, full=full)
 
     @filter.llm_tool(name="bili_daily")
@@ -4499,6 +4608,8 @@ class BiliLearningPlugin(Star):
         Args:
             full(boolean): 用户想看全部笔记（说「全部」「都要看」「全列出来」）时填 true
         """
+        if not self._is_admin(event):
+            return f"这个只有{self._master_title()}能操作哦～"
         # 直接发出去：一句话 + 图，模型经常会把清单压成「十三篇全在这了」，所以不交给它转述
         try:
             await self._send_daily(event, full=bool(full))
@@ -4620,7 +4731,12 @@ class BiliLearningPlugin(Star):
                 s = now.replace(hour=sh, minute=sm, second=0, microsecond=0)
                 e = now.replace(hour=eh, minute=em, second=0, microsecond=0)
                 if e <= s:
-                    e += timedelta(days=1)
+                    # 跨午夜窗口：例如 23:00-01:00，00:30 时仍应该匹配
+                    # 昨晚 23:00 开始、今天 01:00 结束的那一段。
+                    if now < e:
+                        s -= timedelta(days=1)
+                    else:
+                        e += timedelta(days=1)
                 out.append((s, e))
             except Exception:
                 continue

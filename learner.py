@@ -123,23 +123,19 @@ def _json_from_text(text: str) -> Optional[dict]:
         return None
     text = text.strip()
     text = re.sub(r"^```(?:json)?|```$", "", text, flags=re.M).strip()
-    start = text.find("{")
-    if start < 0:
-        return None
-    depth = 0
-    for i in range(start, len(text)):
-        ch = text[i]
-        if ch == "{":
-            depth += 1
-        elif ch == "}":
-            depth -= 1
-            if depth == 0:
-                chunk = text[start : i + 1]
-                try:
-                    return json.loads(chunk)
-                except Exception:
-                    return None
-    return None
+    decoder = json.JSONDecoder()
+    at = 0
+    while True:
+        start = text.find("{", at)
+        if start < 0:
+            return None
+        try:
+            obj, _end = decoder.raw_decode(text, start)
+            if isinstance(obj, dict):
+                return obj
+        except Exception:
+            pass
+        at = start + 1
 
 def _usage_dict(usage) -> Optional[dict]:
     """把 AstrBot 的 TokenUsage 或普通 dict 统一成带 total/prompt/completion 的 dict。"""
@@ -899,6 +895,17 @@ class Learner:
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/126.0.0.0 Safari/537.36",
             "Referer": "https://www.bilibili.com/",
         }
+        if limit_sec > 0:
+            # 试听/核对字幕只需要开头几十秒，别把整条视频的音轨都拉下来。
+            # 通过字节上限估算 60 秒，保守留出高码率余量。
+            headers["Range"] = f"bytes=0-{max(1_048_576, int(limit_sec) * 131072 + 524288) - 1}"
+        for f in (raw, wav):
+            try:
+                f.unlink()
+            except FileNotFoundError:
+                pass
+            except Exception:
+                pass
         errors: list = []
         for url in urls:
             host = url.split("/")[2] if url.count("/") >= 2 else url
@@ -922,6 +929,11 @@ class Learner:
                 continue
         if errors:
             logger.warning(f"[bili] 音轨下载全部失败: {'; '.join(str(e) for e in errors[:4])}")
+            for f in (raw, wav):
+                try:
+                    f.unlink()
+                except Exception:
+                    pass
             return "", f"下载音轨失败（{len(errors)} 个 CDN 都不通）"
 
         loop = asyncio.get_running_loop()
@@ -1009,7 +1021,6 @@ class Learner:
         t0 = time.time()
         # GPU 推理需要的 CUDA 运行库（pip 装的 nvidia-cublas-cu12 / nvidia-cudnn-cu12）
         # 注意：os.add_dll_directory 的返回值必须被持有，否则句柄释放后目录就失效了
-        global _DLL_HANDLES
         try:
             import site as _site
             _dirs = []
@@ -1242,10 +1253,18 @@ class Learner:
             return datetime.fromtimestamp(ts).strftime("%Y-%m-%d")
 
         stamp = datetime.now().strftime("%Y%m%d-%H%M")
-        safe = re.sub(r"[\\/:*?\"<>|]+", "_", (note.get("title") or info.get("title") or "笔记"))[:40]
+        safe = re.sub(
+            r"[\r\n\t\\/:*?\"<>|]+", "_",
+            (note.get("title") or info.get("title") or "笔记"),
+        ).strip()[:40] or "笔记"
         year_dir = notes_dir / str(datetime.now().year)
         year_dir.mkdir(parents=True, exist_ok=True)
-        path = year_dir / f"{stamp}_{safe}.md"
+        base = f"{stamp}_{safe}"
+        path = year_dir / f"{base}.md"
+        suffix = 2
+        while path.exists():
+            path = year_dir / f"{base}-{suffix}.md"
+            suffix += 1
 
         if note_is_relevant(note) is False and not pack.get("user_picked"):
             one_line = str(note.get("summary") or "").strip() or "（没细看，跟当前兴趣不搭）"
@@ -1441,7 +1460,7 @@ class Learner:
         try:
             resp = await provider.text_chat(
                 prompt=prompt,
-                system_prompt=SYSTEM_PROMPT,
+                system_prompt=build_system_prompt(self.persona, self.master),
                 session_id=umo,
                 persist=False,
             )
