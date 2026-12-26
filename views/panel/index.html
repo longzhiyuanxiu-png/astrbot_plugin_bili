@@ -443,6 +443,8 @@ body{background-attachment:fixed}
 /* ===== 设置页 ===== */
 .set-head{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap}
 .set-head .setq{max-width:260px;flex:0 0 auto}
+.set-actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-left:auto}
+.set-actions .btn{white-space:nowrap}
 .setlist{flex:1;min-height:0;overflow:auto;padding-right:6px;margin-top:4px}
 .set-group{margin:0 0 16px}
 .sg-title{display:flex;align-items:center;gap:10px;font-size:19px;font-weight:800;color:var(--text);
@@ -596,8 +598,11 @@ textarea.inp{resize:vertical;min-height:38px;line-height:1.5}
     <section class="page" data-page="switches">
       <section class="card fill">
         <div class="set-head">
-          <h2>全部设置<span class="hint">改完立刻生效并写回配置；标了「需重载」的要重载插件</span></h2>
-          <input id="setQ" class="inp setq" placeholder="搜设置项…" autocomplete="off">
+          <h2>全部设置</h2>
+          <div class="set-actions">
+            <button class="btn primary" id="btnSaveSet" type="button" style="display:none"><span class="spin"></span><span id="btnSaveSetTxt">保存</span></button>
+            <input id="setQ" class="inp setq" placeholder="搜设置项…" autocomplete="off">
+          </div>
         </div>
         <div class="setlist" id="setList"><div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div></div>
       </section>
@@ -649,9 +654,9 @@ var _seenNotes = -1, autoTimer = null;
 function $(id){ return document.getElementById(id); }
 function lsGet(k, d){ try{ var v = localStorage.getItem(k); return v === null ? d : v; }catch(e){ return d; } }
 function lsSet(k, v){ try{ localStorage.setItem(k, v); }catch(e){} }
-function toast(msg){
+function toast(msg, ms){
   var t = $("toast"); t.textContent = msg; t.classList.add("show");
-  clearTimeout(t._h); t._h = setTimeout(function(){ t.classList.remove("show"); }, 1800);
+  clearTimeout(t._h); t._h = setTimeout(function(){ t.classList.remove("show"); }, ms || (/失败|错误|超时/.test(String(msg)) ? 4200 : 1800));
 }
 var PLUG_SLUG = "astrbot_plugin_bili";
 function apiBase(){
@@ -1562,7 +1567,7 @@ var BUBBLE_BY_PAGE = {
   overview: ["今天也在认真刷视频", "想看啥就把 BV 号丢给我"],
   notes:    ["笔记都收在这页了", "点开一条能看全文"],
   interests:["我最近在意这些", "嫌我跑偏就改，改完立刻生效"],
-  switches: ["开关都在这一页", "标了「需重载」的要重载插件"]
+  switches: ["开关都在这一页", "改完点保存；标了「需重载」的会一起重载"]
 };
 function renderModule(){
   var page = (typeof _curPage !== "undefined" && _curPage) ? _curPage : "overview";
@@ -1761,11 +1766,64 @@ function renderOverviewNotes(){
 
 /* ===== 设置页 ===== */
 var SET = null, setQ = "";
+var PENDING = {}, RELOAD_NEEDED = false, _reloadPanelChanged = false, _saveBusy = false;
+var _lastReloadError = "";
 var setCollapsed = {};
 try { setCollapsed = JSON.parse(localStorage.getItem("bili_set_collapsed") || "{}") || {}; } catch (e) { setCollapsed = {}; }
 function saveSetCollapsed(){ try { localStorage.setItem("bili_set_collapsed", JSON.stringify(setCollapsed)); } catch (e) {} }
+function _findSetting(key){
+  if (!SET) return null;
+  var lists = [SET.runtime || []];
+  (SET.groups || []).forEach(function(g){ lists.push(g.items || []); });
+  for (var i = 0; i < lists.length; i++){
+    for (var j = 0; j < lists[i].length; j++){
+      if (lists[i][j].key === key) return lists[i][j];
+    }
+  }
+  return null;
+}
+function _sameValue(a, b){
+  if (a === b) return true;
+  var at = typeof a, bt = typeof b;
+  if ((at === "number" || at === "string") && (bt === "number" || bt === "string")) return String(a) === String(b);
+  try { return JSON.stringify(a) === JSON.stringify(b); } catch (e) { return false; }
+}
+function _pendingValue(it){
+  return Object.prototype.hasOwnProperty.call(PENDING, it.key) ? PENDING[it.key] : it.value;
+}
+function _pendingNeedsReload(){
+  return Object.keys(PENDING).some(function(k){
+    var it = _findSetting(k);
+    return !!(it && it.reload);
+  });
+}
+function updateSaveBar(){
+  var b = document.getElementById("btnSaveSet"), tx = document.getElementById("btnSaveSetTxt");
+  if (!b || !tx) return;
+  var hasPending = Object.keys(PENDING).length > 0;
+  if (!hasPending && !RELOAD_NEEDED){
+    b.style.display = "none";
+    b.disabled = false;
+    b.classList.remove("busy");
+    return;
+  }
+  b.style.display = "";
+  b.disabled = !!_saveBusy;
+  b.title = RELOAD_NEEDED && _lastReloadError ? ("上次重载失败：" + _lastReloadError) : "";
+  if (_saveBusy) return;
+  if (_pendingNeedsReload() || (RELOAD_NEEDED && hasPending)) tx.textContent = "保存并重载";
+  else if (RELOAD_NEEDED) tx.textContent = "重载插件";
+  else tx.textContent = "保存";
+}
+function _markPending(key, value){
+  var it = _findSetting(key);
+  if (!it) return;
+  if (_sameValue(value, it.value)) delete PENDING[key];
+  else PENDING[key] = value;
+  updateSaveBar();
+}
 function setCtrlHtml(it){
-  var k = esc(it.key), v = it.value;
+  var k = esc(it.key), v = _pendingValue(it);
   if (it.type === "info") return '<div class="sd">' + esc(v) + '</div>';
   if (it.type === "bool") return '<span class="swt' + (v ? " on" : "") + '" data-key="' + k + '"></span>';
   if (it.options && it.options.length){
@@ -1841,30 +1899,125 @@ async function loadSettings(force){
     SET = { groups: [], runtime: [] };
     toast("设置读取失败：" + e);
   }
+  _lastReloadError = "";
+  try{
+    var rs = await call("GET", "reload_status", {});
+    if (rs && rs.ok !== false && rs.data && rs.data.error){
+      _lastReloadError = String(rs.data.error);
+    }
+  }catch(e){}
   SET.presets = {
     time_windows: ["12:30-22:00", "13:00-23:00", "8:00-24:00"],
     quiet_hours: ["23:30-8:00", "0:00-7:00", "23:00-7:00"]
   };
+  PENDING = {};
+  RELOAD_NEEDED = !!_lastReloadError;
+  _reloadPanelChanged = false;
   renderSettings();
+  updateSaveBar();
+  if (_lastReloadError) toast("上次重载失败：" + _lastReloadError, 6000);
 }
-async function saveSetting(key, value, label){
+async function doPluginReload(){
+  var scheduled = false;
+  var explicitErr = "";
   try{
-    var r = await call("POST", "config_set", { key: key, value: value });
-    if (r && r.ok === false) throw new Error(r.error || "保存失败");
-    SET.groups.concat([{items: SET.runtime || []}]).forEach(function(g){
-      (g.items || []).forEach(function(it){ if (it.key === key) it.value = value; });
-    });
-    toast("已保存：" + (label || key));
+    var r = await call("POST", "reload", {});
+    if (r && r.ok === false){
+      explicitErr = String(r.error || "重载失败");
+      throw new Error(explicitErr);
+    }
+    scheduled = !!(r && r.data && r.data.scheduled);
   }catch(e){
-    toast("保存失败：" + e);
-    loadSettings(true);
+    if (explicitErr) throw new Error(explicitErr);
+    if (!inViewContext()) throw e;
+    await new Promise(function(res){ setTimeout(res, 800); });
+    try{
+      var chk = await call("GET", "schema");
+      if (chk && chk.ok !== false) return "ok";
+    }catch(e2){}
+    throw e;
+  }
+  if (!scheduled){
+    await new Promise(function(res){ setTimeout(res, 500); });
+    return "ok";
+  }
+  var tries = _reloadPanelChanged ? 6 : 18;
+  for (var i = 0; i < tries; i++){
+    await new Promise(function(res){ setTimeout(res, 700); });
+    var got = false;
+    try{
+      var st = await call("GET", "reload_status", {});
+      got = true;
+      if (st && st.ok === false) throw new Error(st.error || "重载失败");
+      var msg = (st && st.data && st.data.error) || "";
+      if (msg) throw new Error(msg);
+      return "ok";
+    }catch(e){
+      if (got) throw e;
+    }
+  }
+  if (_reloadPanelChanged) return "panel_changed";
+  throw new Error("重载后没有重新连上面板，请刷新页面或查看 AstrBot 日志");
+}
+async function savePendingSettings(){
+  if (_saveBusy) return;
+  var keys = Object.keys(PENDING);
+  if (!keys.length && !RELOAD_NEEDED) return;
+  var willReload = _pendingNeedsReload() || RELOAD_NEEDED;
+  if (willReload && last && last.busy && !confirm("正在学习，重载会中断这一轮。仍要保存并重载吗？")) return;
+  var btn = document.getElementById("btnSaveSet"), tx = document.getElementById("btnSaveSetTxt");
+  var hadReload = _pendingNeedsReload() || RELOAD_NEEDED;
+  _saveBusy = true;
+  if (btn){ btn.disabled = true; btn.classList.add("busy"); }
+  if (tx) tx.textContent = keys.length ? "保存中…" : "重载中…";
+  var phase = "save";
+  try{
+    if (keys.length){
+      var r = await call("POST", "config_batch", {
+        items: keys.map(function(k){ return { key: k, value: PENDING[k] }; })
+      });
+      if (r && r.ok === false) throw new Error(r.error || "保存失败");
+      if (keys.some(function(k){ return k.indexOf("panel_web") === 0; })) _reloadPanelChanged = true;
+      keys.forEach(function(k){
+        var it = _findSetting(k);
+        if (it) it.value = PENDING[k];
+      });
+      PENDING = {};
+      if (hadReload || (r && r.data && r.data.reload_required)) RELOAD_NEEDED = true;
+    }
+    if (RELOAD_NEEDED){
+      phase = "reload";
+      if (tx) tx.textContent = "重载中…";
+      var note = await doPluginReload();
+      RELOAD_NEEDED = false;
+      _reloadPanelChanged = false;
+      if (note === "panel_changed"){
+        toast("已保存。面板地址/开关已变更，请用 /bili 面板 获取新链接。", 5000);
+      } else {
+        try { await loadSettings(true); } catch (e) {}
+        toast("已保存并重载插件");
+      }
+    } else {
+      toast("已保存");
+    }
+  }catch(e){
+    if (phase === "reload"){
+      RELOAD_NEEDED = true;
+      toast("重载失败：" + e);
+    } else {
+      toast("保存失败：" + e);
+    }
+  }finally{
+    _saveBusy = false;
+    if (btn){ btn.disabled = false; btn.classList.remove("busy"); }
+    updateSaveBar();
   }
 }
 function commitTags(box, key){
   var vals = Array.prototype.map.call(box.querySelectorAll(".tag"), function(t){
     return t.getAttribute("data-v") || "";
   }).filter(Boolean);
-  saveSetting(key, vals, key);
+  _markPending(key, vals);
 }
 function bindSettings(){
   var box = document.getElementById("setList");
@@ -1898,14 +2051,21 @@ function bindSettings(){
       var kk = t.dataset.key, vv = t.dataset.val;
       var inp2 = document.querySelector('.set-row input[data-key="' + kk + '"]');
       if (inp2) inp2.value = vv;
-      saveSetting(kk, vv, kk);
+      _markPending(kk, vv);
       return;
     }
     if (!t || !t.classList || !t.classList.contains("swt")) return;
     var key = t.getAttribute("data-key");
     var on = !t.classList.contains("on");
     t.classList.toggle("on", on);
-    saveSetting(key, on, key);
+    _markPending(key, on);
+  });
+  box.addEventListener("input", function(e){
+    var t = e.target;
+    if (!t || !t.classList || !t.classList.contains("inp")) return;
+    var key = t.getAttribute("data-key");
+    if (!key) return;
+    _markPending(key, t.value);
   });
   box.addEventListener("keydown", function(e){
     var t = e.target;
@@ -1928,12 +2088,14 @@ function bindSettings(){
     if (!t || !t.getAttribute) return;
     var key = t.getAttribute("data-key");
     if (!key) return;
+    if (t.classList && t.classList.contains("tin")) return;
     var val = t.value;
-    if (t.tagName === "TEXTAREA") val = val;
-    saveSetting(key, val, key);
+    _markPending(key, val);
   });
   var q = document.getElementById("setQ");
   if (q) q.addEventListener("input", function(){ setQ = q.value; renderSettings(); });
+  var saveBtn = document.getElementById("btnSaveSet");
+  if (saveBtn) saveBtn.addEventListener("click", savePendingSettings);
 }
 
 })();

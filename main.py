@@ -39,6 +39,7 @@ except ImportError:  # pragma: no cover - 兼容非包方式加载
     from bili_api import BiliAPI
     from learner import Learner
 PLUGIN_NAME = "astrbot_plugin_bili"
+_PANEL_RELOAD_PREFIXES = ("panel_web", "whisper_model", "whisper_device")
 
 # 兴趣模板：面板上选方向就展开成种子词（词 权重）
 INTEREST_PRESETS: Dict[str, List[str]] = {
@@ -53,21 +54,15 @@ INTEREST_PRESETS: Dict[str, List[str]] = {
     "二次元": ["二次元 2.20", "MMD 2.00", "虚拟主播 2.00"],
 }
 
-_NUDGE_DAILY_EXACT = re.compile(r"^(?:bili\s*)?(汇报|日报|今日汇总|汇总|报告)$")
-_NUDGE_DAILY_TOPIC = re.compile(r"(笔记|学习|看了|学了|看过|学过|看的|学的|视频)")
-_NUDGE_DAILY_WANT = re.compile(r"(汇报|日报|汇总|报告|清单|全部|都列|列出来|看了啥|学了啥|看了什么|学了什么|看了哪些|学了哪些)")
 _NUM_TOKEN = r"(?:[0-9０-９]{1,4}|[一二两三四五六七八九十]{1,3})"
 _NOTE_INDEX_RE = re.compile(rf"^\s*(?:报告|日报|笔记)?\s*第?\s*({_NUM_TOKEN})\s*条?\s*$")
 _NOTE_INDEX_FIND_RE = re.compile(rf"第\s*({_NUM_TOKEN})\s*条")
 _REPORT_REF_RE = re.compile(r"(报告|日报|汇报|今日汇总|汇总)")
-_NOTE_VERB_RE = re.compile(r"(讲|念|复述|说说|聊聊|聊|看看|看|听听|读|展开|哪条|哪篇|那条|具体|内容|说啥|讲了啥|说了啥|是什么|是啥|什么意思)")
-_OTHER_LIST_RE = re.compile(r"(规则|作业|合同|条款|题目|试卷|选项|说明书|第[一二三四五六七八九十0-9]+题)")
 _RELATIVE_NOTE_REFS = (
     "那条", "那一条", "这条", "这个", "它", "那篇", "刚才那条", "刚刚那条",
     "上面那条", "刚说的", "刚才说的",
 )
 _REPORT_OVERVIEW_RE = re.compile(r"(最上心|最值得|值得回头看|值得看|回头看|精选|亮点|总结|汇总|概览|小结|主题|兴趣|推荐)")
-_REPORT_FOLLOWUP_TOPIC_RE = re.compile(r"(最上心|最值得|值得回头看|值得看|回头看|精选|亮点|总结|概览|小结|某期|那期|这期)")
 _QUERY_STOP_RE = re.compile(
     r"(?:帮我|请问|麻烦|聊聊|讲讲|说说|谈谈|查查|查一下|找一下|找找|看一下|看看|关于|"
     r"报告里|报告|日报|笔记里|笔记|视频里|视频|内容|"
@@ -76,39 +71,6 @@ _QUERY_STOP_RE = re.compile(
     r"今天|今日|昨天|昨日|那期|这期|某期|那条|这条|那份|这份|一下|哪个|哪些|什么|怎么|为什么|哪条|"
     r"吗|呢|啊|吧|呀|哦|讲|说|看|聊|查|找|问)"
 )
-
-
-def _should_nudge_daily(text: str) -> bool:
-    """只在明确问「今天学了什么/汇报」时触发，避免抢别的插件的『清单/报告』。"""
-    t = (text or "").strip()
-    if not t or len(t) > 40:
-        return False
-    if _NUDGE_DAILY_EXACT.fullmatch(t):
-        return True
-    return bool(_NUDGE_DAILY_WANT.search(t) and _NUDGE_DAILY_TOPIC.search(t))
-
-
-def _should_nudge_notes(text: str) -> bool:
-    """只在明确要讲某条笔记/视频或已发的报告时触发，避免『规则第3条』这类误命中。"""
-    t = (text or "").strip()
-    if not t or len(t) > 60:
-        return False
-    has_report = bool(_REPORT_REF_RE.search(t))
-    has_index = bool(_NOTE_INDEX_FIND_RE.search(t))
-    if _OTHER_LIST_RE.search(t) and not has_report:
-        return False
-    if "笔记" in t and (_NOTE_VERB_RE.search(t) or has_index):
-        return True
-    if has_index and _NOTE_VERB_RE.search(t):
-        return True
-    if has_report and (
-        has_index
-        or _NOTE_VERB_RE.search(t)
-        or "内容" in t
-        or re.search(r"(什么|啥|哪些|多少|几条|几个)", t)
-    ):
-        return True
-    return False
 
 
 def _query_terms(text: str) -> List[str]:
@@ -240,24 +202,6 @@ def _looks_like_note_reference(text: str) -> bool:
     return "笔记" in t and not _REPORT_REF_RE.search(t)
 
 
-def _looks_like_report_followup(text: str) -> bool:
-    """报告发出后的短追问：编号/『那条』指代，或『最上心』『某期视频』这类报告话题。"""
-    t = str(text or "").strip()
-    if not t or len(t) > 32:
-        return False
-    if _OTHER_LIST_RE.search(t) and not _REPORT_REF_RE.search(t):
-        return False
-    if _REPORT_FOLLOWUP_TOPIC_RE.search(t):
-        return True
-    if _extract_note_index(t) is not None:
-        return True
-    refs = (
-        "刚才那条", "刚刚那条", "上面那条", "刚才说的", "刚说的",
-        "那条", "那一条", "那篇", "这条", "这篇",
-    )
-    return any(k in t for k in refs)
-
-
 def _plugin_data_dir() -> Path:
     """AstrBot 规定的插件数据目录：data/plugin_data/<plugin_name>。"""
     try:
@@ -327,7 +271,7 @@ class _FlatConfig(dict):
     def save_config(self):
         return self.raw.save_config()
 
-@register(PLUGIN_NAME, "CHENHUIJIE", DESC, "1.0.4", "")
+@register(PLUGIN_NAME, "CHENHUIJIE", DESC, "1.0.5", "")
 class BiliLearningPlugin(Star):
     """B站自主学习插件。"""
 
@@ -362,6 +306,9 @@ class BiliLearningPlugin(Star):
         self.state = self._load_state()
         if not self.state.get("panel_token"):
             self.state["panel_token"] = secrets.token_urlsafe(32)
+        # 插件实例重建说明重载已经完成；旧实例留下的失败提示不应继续显示。
+        self.state.pop("panel_reload_error", None)
+        self.state.pop("panel_reload_ts", None)
         # 实例标记：只有最新启动的实例才有权写 state / 跑后台循环
         self._instance_id = uuid.uuid4().hex[:8]
         self._superseded = False
@@ -571,6 +518,8 @@ class BiliLearningPlugin(Star):
                     body = None
                 if isinstance(body, dict):
                     kwargs["payload"] = body
+            if ep == "reload":
+                kwargs["_standalone"] = True
             result = await handler(**kwargs)
         except Exception as exc:
             logger.warning(f"[bili] 独立面板接口 {ep} 出错: {exc!r}")
@@ -1482,7 +1431,6 @@ class BiliLearningPlugin(Star):
             "buvid",
             "password",
         )
-        reload_prefix = ("panel_web", "whisper_model", "whisper_device")
         for gk, gv in raw.items():
             if not isinstance(gv, dict):
                 continue
@@ -1507,7 +1455,7 @@ class BiliLearningPlugin(Star):
                         "value": val,
                         "options": opts if isinstance(opts, list) else [],
                         "secret": any(h in k.lower() for h in secret_hints),
-                        "reload": any(k.startswith(p) for p in reload_prefix),
+                        "reload": any(k.startswith(p) for p in _PANEL_RELOAD_PREFIXES),
                     }
                 )
             if items:
@@ -1699,7 +1647,14 @@ class BiliLearningPlugin(Star):
         "whisper_threads": (0, 128),
     }
 
-    def _validate_setting(self, key: str, val: Any) -> str:
+    def _validate_setting(
+        self,
+        key: str,
+        val: Any,
+        overrides: Optional[Dict[str, Any]] = None,
+        *,
+        cross: bool = True,
+    ) -> str:
         """返回错误文案；空串表示通过。"""
         rng = self._NUM_RANGE.get(key)
         if rng:
@@ -1725,34 +1680,40 @@ class BiliLearningPlugin(Star):
             raw = str(val or "").strip()
             if raw and not re.fullmatch(r"\d{1,2}:\d{2}", raw):
                 return "日报时间写成 HH:MM 比如 21:30；留空 = 收工后自动发"
-        if key == "min_video_minutes":
+        if cross and key == "min_video_minutes":
             try:
-                if int(float(val)) >= int(self.config.get("max_video_minutes") or 30):
+                max_video = (
+                    overrides.get("max_video_minutes")
+                    if overrides and "max_video_minutes" in overrides
+                    else self.config.get("max_video_minutes")
+                )
+                if int(float(val)) >= int(max_video or 30):
                     return "最短时长要小于最长时长"
             except Exception:
                 pass
-        if key == "max_video_minutes":
+        if cross and key == "max_video_minutes":
             try:
-                if int(float(val)) <= int(self.config.get("min_video_minutes") or 0):
+                min_video = (
+                    overrides.get("min_video_minutes")
+                    if overrides and "min_video_minutes" in overrides
+                    else self.config.get("min_video_minutes")
+                )
+                if int(float(val)) <= int(min_video or 0):
                     return "最长时长要大于最短时长"
             except Exception:
                 pass
         return ""
 
-    async def _panel_config_set(self, **kwargs) -> dict:
-        """POST {"key": "...", "value": ...}：改任意一项配置并落盘。"""
-        payload = kwargs.get("payload")
-        if not isinstance(payload, dict):
-            payload = {}
-        key = str(payload.get("key") or "").strip()
-        value = payload.get("value")
-        if not key:
-            return {"ok": False, "error": "缺少 key", "data": {}}
+    def _panel_prepare_setting(
+        self,
+        key: str,
+        value: Any,
+        overrides: Optional[Dict[str, Any]] = None,
+        *,
+        cross: bool = True,
+    ) -> Dict[str, Any]:
+        """校验并转换单项设置，但不写配置；失败时返回 error。"""
         try:
-            if key == "paused":
-                self.state["paused"] = bool(value)
-                self._save_state()
-                return {"ok": True, "data": {"key": key, "value": bool(value)}}
             meta: Dict[str, Any] = {}
             try:
                 raw = json.loads(
@@ -1774,19 +1735,19 @@ class BiliLearningPlugin(Star):
             elif t in ("int", "integer") or (not t and isinstance(cur, int)):
                 sval = str(value).strip()
                 if not sval:
-                    return {"ok": False, "error": "这一项要填数字（留空不会改）", "data": {}}
+                    return {"ok": False, "error": "这一项要填数字（留空不会改）"}
                 try:
                     val = int(float(sval))
                 except Exception:
-                    return {"ok": False, "error": f"「{sval}」不是数字，改不了", "data": {}}
+                    return {"ok": False, "error": f"「{sval}」不是数字，改不了"}
             elif t in ("float", "double", "number"):
                 sval = str(value).strip()
                 if not sval:
-                    return {"ok": False, "error": "这一项要填数字（留空不会改）", "data": {}}
+                    return {"ok": False, "error": "这一项要填数字（留空不会改）"}
                 try:
                     val = float(sval)
                 except Exception:
-                    return {"ok": False, "error": f"「{sval}」不是数字，改不了", "data": {}}
+                    return {"ok": False, "error": f"「{sval}」不是数字，改不了"}
             elif t in ("list", "array") or isinstance(cur, list):
                 if isinstance(value, list):
                     val = [str(x).strip() for x in value if str(x).strip()]
@@ -1806,11 +1767,36 @@ class BiliLearningPlugin(Star):
                     return {
                         "ok": False,
                         "error": f"只能填：{', '.join(str(o) for o in opts)}",
-                        "data": {},
                     }
-            err = self._validate_setting(key, val)
+            err = self._validate_setting(key, val, overrides=overrides, cross=cross)
             if err:
-                return {"ok": False, "error": err, "data": {}}
+                return {"ok": False, "error": err}
+            return {"ok": True, "value": val}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    async def _panel_config_set(self, **kwargs) -> dict:
+        """POST {"key": "...", "value": ...}：改任意一项配置并落盘。"""
+        payload = kwargs.get("payload")
+        if not isinstance(payload, dict):
+            payload = {}
+        key = str(payload.get("key") or "").strip()
+        value = payload.get("value")
+        if not key:
+            return {"ok": False, "error": "缺少 key", "data": {}}
+        try:
+            if key == "paused":
+                self.state["paused"] = bool(value)
+                self._save_state()
+                return {"ok": True, "data": {"key": key, "value": bool(value)}}
+            prepared = self._panel_prepare_setting(key, value)
+            if not prepared.get("ok"):
+                return {
+                    "ok": False,
+                    "error": str(prepared.get("error") or "保存失败"),
+                    "data": {},
+                }
+            val = prepared["value"]
             self.config[key] = val
             self.config.save_config()
             logger.info(f"[bili] 面板改设置 {key} = {val!r}")
@@ -1818,6 +1804,138 @@ class BiliLearningPlugin(Star):
         except Exception as exc:
             logger.warning(f"[bili] 面板改设置失败 {key}: {exc!r}")
             return {"ok": False, "error": str(exc), "data": {}}
+
+    async def _panel_config_batch(self, **kwargs) -> dict:
+        """POST {"items": [{"key": "...", "value": ...}]}：先整体校验，再一次性落盘。"""
+        payload = kwargs.get("payload")
+        if not isinstance(payload, dict):
+            payload = {}
+        items = payload.get("items")
+        if not isinstance(items, list) or not items:
+            return {"ok": False, "error": "没有要保存的设置项", "data": {}}
+        changes: List[Tuple[str, Any]] = []
+        overrides: Dict[str, Any] = {}
+        paused_value: Optional[bool] = None
+        for item in items:
+            if not isinstance(item, dict):
+                return {"ok": False, "error": "设置项格式不对", "data": {"saved": []}}
+            key = str(item.get("key") or "").strip()
+            if not key:
+                return {"ok": False, "error": "缺少 key", "data": {"saved": []}}
+            if key == "paused":
+                paused_value = bool(item.get("value"))
+                continue
+            prepared = self._panel_prepare_setting(
+                key,
+                item.get("value"),
+                overrides=overrides,
+                cross=False,
+            )
+            if not prepared.get("ok"):
+                err = str(prepared.get("error") or "保存失败")
+                return {
+                    "ok": False,
+                    "error": f"「{key}」保存失败：{err}",
+                    "data": {"saved": [], "failed": key},
+                }
+            val = prepared["value"]
+            changes.append((key, val))
+            overrides[key] = val
+        for key, val in changes:
+            err = self._validate_setting(key, val, overrides=overrides)
+            if err:
+                return {
+                    "ok": False,
+                    "error": f"「{key}」保存失败：{err}",
+                    "data": {"saved": [], "failed": key},
+                }
+        old_values = {key: self.config.get(key) for key, _ in changes}
+        try:
+            if changes:
+                for key, val in changes:
+                    self.config[key] = val
+                self.config.save_config()
+                for key, val in changes:
+                    logger.info(f"[bili] 面板改设置 {key} = {val!r}")
+            if paused_value is not None:
+                self.state["paused"] = paused_value
+                self._save_state()
+        except Exception as exc:
+            for key, val in old_values.items():
+                self.config[key] = val
+            logger.warning(f"[bili] 面板批量改设置失败: {exc!r}")
+            return {"ok": False, "error": str(exc), "data": {"saved": []}}
+        saved = [key for key, _ in changes]
+        reload_required = any(
+            key.startswith(_PANEL_RELOAD_PREFIXES) for key in saved
+        )
+        return {
+            "ok": True,
+            "data": {"saved": saved, "reload_required": reload_required},
+        }
+
+    def _remember_panel_reload_error(self, message: str) -> None:
+        self.state["panel_reload_error"] = str(message or "重载失败")
+        self.state["panel_reload_ts"] = time.time()
+        try:
+            self._save_state()
+        except Exception:
+            pass
+
+    async def _panel_reload(self, **kwargs) -> dict:
+        """保存后重载 Bili 插件；独立面板下延迟到响应发出后再执行。"""
+        reload_fn = getattr(self.context, "reload_star", None)
+        if not callable(reload_fn):
+            msg = "当前 AstrBot 版本不支持自动重载插件，请手动重载或重启 AstrBot。"
+            self._remember_panel_reload_error(msg)
+            return {
+                "ok": False,
+                "error": msg,
+                "data": {"reloaded": False},
+            }
+        try:
+            self.state["panel_reload_error"] = ""
+            self.state["panel_reload_ts"] = time.time()
+            self._save_state()
+        except Exception:
+            pass
+        if kwargs.get("_standalone"):
+            async def _do_reload():
+                await asyncio.sleep(0.35)
+                try:
+                    ok, err = await reload_fn(PLUGIN_NAME)
+                    if not ok:
+                        self._remember_panel_reload_error(str(err or "重载失败"))
+                except Exception as exc:
+                    logger.warning(f"[bili] 独立面板重载插件失败: {exc!r}")
+                    self._remember_panel_reload_error(str(exc))
+            try:
+                asyncio.create_task(_do_reload())
+            except Exception as exc:
+                return {"ok": False, "error": f"无法启动重载：{exc}", "data": {}}
+            return {"ok": True, "data": {"scheduled": True}}
+        try:
+            ok, err = await reload_fn(PLUGIN_NAME)
+        except Exception as exc:
+            logger.warning(f"[bili] 重载插件失败: {exc!r}")
+            msg = str(exc)
+            self._remember_panel_reload_error(msg)
+            return {"ok": False, "error": msg, "data": {"reloaded": False}}
+        if not ok:
+            msg = str(err or "重载失败")
+            self._remember_panel_reload_error(msg)
+            return {"ok": False, "error": msg, "data": {"reloaded": False}}
+        return {"ok": True, "data": {"reloaded": True}}
+
+    async def _panel_reload_status(self, **kwargs) -> dict:
+        """独立面板在重载后轮询：报告最近一次重载是否失败。"""
+        return {
+            "ok": True,
+            "data": {
+                "error": str(self.state.get("panel_reload_error") or ""),
+                "ts": self.state.get("panel_reload_ts") or 0,
+            },
+        }
 
     async def _panel_toggle(self, **kwargs) -> dict:
         """POST {"key": "share_dm" | "paused" | ..., "value": true}"""
@@ -2447,6 +2565,14 @@ class BiliLearningPlugin(Star):
             async for r in self._cmd_daily(event, arg):
                 yield r
             return
+        if sub in ("笔记图", "笔记图片", "发笔记", "发笔记图", "reportimage"):
+            if not self._today_notes():
+                yield event.plain_result("今天还没开始学习，所以没记笔记。")
+                return
+            sent = await self._send_daily(event, full=False, source="command", image_only=True)
+            if not sent:
+                yield event.plain_result("笔记图没发出去，详细原因见日志。")
+            return
         if sub in ("全部", "all", "全部笔记", "今天全部", "看全部"):
             async for r in self._cmd_daily(event, "全部"):
                 yield r
@@ -2459,7 +2585,12 @@ class BiliLearningPlugin(Star):
                 yield r
             return
         if sub in ("报告", "report"):
-            await self._send_daily(event, full=True)
+            if not self._today_notes():
+                yield event.plain_result("今天还没开始学习，所以没记笔记。")
+                return
+            sent = await self._send_daily(event, full=False)
+            if not sent:
+                yield event.plain_result("报告没发出去，详细原因见日志。")
             return
         if sub in ("笔记", "notes", "note", "找笔记"):
             yield event.plain_result(self._cmd_notes(arg))
@@ -4029,6 +4160,7 @@ class BiliLearningPlugin(Star):
         *,
         event: Optional[AstrMessageEvent] = None,
         full: bool = False,
+        image_only: bool = False,
         umo: str = "",
     ) -> bool:
         umo = str(umo or snapshot.get("umo") or "").strip()
@@ -4045,7 +4177,7 @@ class BiliLearningPlugin(Star):
         full_sent = False
         if card_path and Path(card_path).is_file():
             card_sent = await self._notify_image(umo, card_path)
-        if not card_sent:
+        if not card_sent and not image_only:
             summary = str(snapshot.get("summary_text") or "")
             if summary:
                 try:
@@ -4056,7 +4188,7 @@ class BiliLearningPlugin(Star):
                     text_sent = True
                 except Exception as exc:
                     logger.warning(f"[bili] 发日报摘要失败: {exc!r}")
-        if full:
+        if full and not image_only:
             full_text = self._build_daily_report(
                 limit=999,
                 notes=snapshot.get("items") or [],
@@ -4091,6 +4223,7 @@ class BiliLearningPlugin(Star):
             "card": bool(card_sent),
             "summary_text": bool(text_sent),
             "full_text": bool(full_sent),
+            "image_only": bool(image_only),
         }
         snapshot["full_text_sent"] = bool(full_sent)
         saved = self._save_report_snapshot(snapshot)
@@ -4122,7 +4255,11 @@ class BiliLearningPlugin(Star):
         }
 
     async def _send_daily(
-        self, event: AstrMessageEvent, full: bool = False, source: str = "command"
+        self,
+        event: AstrMessageEvent,
+        full: bool = False,
+        source: str = "command",
+        image_only: bool = False,
     ) -> bool:
         """日报统一发法：先固定这一份的快照，再说一句话/发图片；成功发出才记账。"""
         try:
@@ -4132,7 +4269,9 @@ class BiliLearningPlugin(Star):
         if not umo:
             return False
         snapshot = self._prepare_daily_report(umo=umo, source=source)
-        return await self._deliver_daily_report(snapshot, event=event, full=full, umo=umo)
+        return await self._deliver_daily_report(
+            snapshot, event=event, full=full, image_only=image_only, umo=umo
+        )
 
     async def _cmd_daily(
         self, event: AstrMessageEvent, arg: str = ""
@@ -4140,9 +4279,12 @@ class BiliLearningPlugin(Star):
         a = (arg or "").strip().lower()
         # 只要透出「想看全」的意思就列全部
         full = any(k in a for k in ("全", "都", "每", "all", "所有", "完整"))
-        await self._send_daily(event, full=full)
-        if False:
-            yield
+        if not self._today_notes():
+            yield event.plain_result("今天还没开始学习，所以没记笔记。")
+            return
+        sent = await self._send_daily(event, full=full)
+        if not sent:
+            yield event.plain_result("日报没发出去，详细原因见日志。")
 
     async def _report_loop(self) -> None:
         """今天收工后过一个小时发当日汇总（也可固定时间兜底）。"""
@@ -4215,6 +4357,7 @@ class BiliLearningPlugin(Star):
             "/bili 登录 · 扫码登录小号\n"
             "/bili 状态 · 看账号、开关、今天用量\n"
             "/bili 面板 · 打开本机独立面板（带访问令牌）\n"
+            "/bili 笔记图 · 只把今天的笔记图发给我（不发文字清单）\n"
             "/bili 暂停 · /bili 继续\n"
             "/bili 兴趣 [+主题|-主题]\n"
             "/bili 权重 主题 2.6 · 直接调某个兴趣的权重（删=去掉）\n"
@@ -4222,7 +4365,7 @@ class BiliLearningPlugin(Star):
             "/bili 分享 [私信|汇报|语音] [开|关] · 三路分享各自开关\n"
             "/bili 日志 [条数]\n"
             "/bili 笔记 [关键词] · 翻旧笔记\n"
-            "/bili 报告 [天数] · 最近的学习统计\n"
+            "/bili 报告 · 今日汇总图片（不附完整文字清单；要文字清单用 /bili 日报 全部）\n"
             "/bili 复习 · 抽一篇旧笔记考考你\n"
             "/bili 索引 · 重建笔记索引（notes/index.md）\n"
             "/bili 私信 [内容] · 不带内容就把最近看过的视频分享到你B站私信\n"
@@ -4678,7 +4821,12 @@ class BiliLearningPlugin(Star):
                 return self._answer_from_report_snapshot(snap, q, full=full)
             return self._answer_realtime_day(day_tag, q, full=full)
         latest = self._latest_report_for_umo(umo) if umo else None
-        if latest is not None and not (q_note and not q_report):
+        followup = self._report_followup_active(latest) if latest is not None else False
+        if (
+            latest is not None
+            and (followup or q_report)
+            and not (q_note and not q_report)
+        ):
             return self._answer_from_report_snapshot(latest, q, full=full)
         files = [p for p in self._notes_files() if p.name != "index.md"]
         if not files:
@@ -5455,11 +5603,12 @@ class BiliLearningPlugin(Star):
         date: str = "",
     ) -> str:
         """在自己写过的 B 站学习笔记和发过的学习报告里检索，回忆以前看过的内容。
+        如果用户只是想要今天的笔记图片，请改用 bili_note_image，不要用这个工具。
         Args:
             query(string): 检索关键词（歌名、番名、UP 主或任意词）；用户提到「第 15 条」时填数字 15 或「第15条」；留空时列出最近报告或当天笔记的编号清单
             full(boolean): 用户要讲、念、复述或聊聊某条内容时填 true，才能拿到那篇正文
             report_id(string): 要查的学习报告 ID（如 rpt-20261220-224036-a1b2）。用户指的是刚发/以前的某份报告，或上下文/提示里给出了 report_id 时填；用户明确说「笔记」（不是报告）时留空
-            date(string): 报告或笔记的日期，支持 2026-12-20、12月20日、今天、昨天、前天。用户提到某天时填；留空且没给 report_id 时默认查本会话最近一份报告，再没有就按当天实时笔记
+            date(string): 报告或笔记的日期，支持 2026-12-20、12月20日、今天、昨天、前天。用户提到某天时填；留空且没给 report_id 时，在刚发报告后的追问时间窗内优先查该报告，否则按当天实时笔记
         """
         if not self._is_admin(event):
             return f"这个只有{self._master_title()}能操作哦～"
@@ -5482,12 +5631,16 @@ class BiliLearningPlugin(Star):
 
     @filter.llm_tool(name="bili_daily")
     async def bili_daily(self, event: AstrMessageEvent, full: bool = False) -> str:
-        """把今天在 B 站学习的情况汇总给用户（看了哪些、记了几篇、花了多少 token）。用户说「汇报」「日报」「汇总」都算。
+        """把今天在 B 站学习的情况汇总给用户（看了哪些、记了几篇、花了多少 token）。
+        默认只发今日汇总图片；只有用户明确说「全部」「完整」「全列出来」时才传 full=true 附完整文字清单。
+        如果用户只是想要今天的笔记图片，请改用 bili_note_image。
         Args:
             full(boolean): 用户想看全部笔记（说「全部」「都要看」「全列出来」）时填 true
         """
         if not self._is_admin(event):
             return f"这个只有{self._master_title()}能操作哦～"
+        if not self._today_notes():
+            return "（今天还没开始学习，所以没记笔记。请直接这样回复用户，不要补充其他内容。）"
         # 直接发出去：一句话 + 图，模型经常会把清单压成「十三篇全在这了」，所以不交给它转述
         try:
             sent = await self._send_daily(event, full=bool(full), source="tool")
@@ -5499,7 +5652,26 @@ class BiliLearningPlugin(Star):
             logger.warning(f"[bili] 直接发汇总失败，改为返回文本: {exc!r}")
             return self._build_daily_report(limit=999 if full else 5) or "（今天还没有可汇总的内容。）"
 
-    # ── 触发判定（纯函数，便于单测；钩子只负责注入）──────────────────────
+    @filter.llm_tool(name="bili_note_image")
+    async def bili_note_image(self, event: AstrMessageEvent) -> str:
+        """把今天的学习笔记/日报图片直接发到当前会话（只发图片，不带文字清单）。
+        只要用户的意图是查看今天笔记/报告的图片、截图或长图就调用这个工具；不要用 bili_notes 或 bili_daily。
+        图片发出后最多补一句收尾，不要复述文字清单。
+        """
+        if not self._is_admin(event):
+            return f"这个只有{self._master_title()}能操作哦～"
+        try:
+            if not self._today_notes():
+                return "（今天还没开始学习，所以没记笔记。请直接这样回复用户，不要补充其他内容。）"
+            sent = await self._send_daily(event, full=False, source="tool", image_only=True)
+            if sent:
+                return "（今天的笔记图片已经直接发出去了；不要再复述文字清单，最多补一句收尾）"
+            return "（今天的笔记图没有发送成功。请简短告知用户发送失败，不要说是没记笔记，也不要解释具体原因；详细原因见日志。）"
+        except Exception as exc:
+            logger.warning(f"[bili] 直接发笔记图失败: {exc!r}")
+            return "（今天的笔记图没有发送成功。请简短告知用户发送失败，不要说是没记笔记，也不要解释具体原因；详细原因见日志。）"
+
+    # ── 语义路由提示（不按固定词组判断用户意图）──────────────────────────
     def _nudge_target_ok(self, event: AstrMessageEvent) -> bool:
         """只对管理员生效，避免在别人的对话里抢活。"""
         try:
@@ -5528,138 +5700,25 @@ class BiliLearningPlugin(Star):
         except Exception:
             pass
 
-    def _report_followup_hint(self, snapshot: dict) -> str:
-        day_text = str(snapshot.get("date_text") or self._day_pretty(str(snapshot.get("date") or "")))
-        rid = str(snapshot.get("report_id") or "")
-        items = snapshot.get("items") or []
-        sent_at = str(snapshot.get("sent_at") or "")
-        stamp = sent_at[11:16] if len(sent_at) >= 16 and "T" in sent_at else ""
-        return (
-            f"\n\n【本会话刚发过的学习报告】{day_text} 的报告（report_id: {rid}，共 {len(items)} 条"
-            + (f"，{stamp} 发出" if stamp else "")
-            + "）。如果这条消息是在接着聊报告里的编号（哪怕只说「3」「第三条」「那条」）、"
-            "报告里的某期视频，或问「最上心」「最值得看」「总结」这类概览，"
-            f"请先调用 bili_notes 工具，参数 report_id=\"{rid}\"、query 填用户说的编号或关键词、full=true，"
-            "拿到正文或报告概览后再回答。如果用户明确在说作业、规则、合同等别的清单，就不要调用这个工具，"
-            "拿不准就反问是「作业第几条」还是「日报第几条」。"
-        )
-
     @filter.on_llm_request(priority=9998)
-    async def bili_notes_full_reminder(self, event: AstrMessageEvent, request) -> None:
-        """用户要讲、念或复述笔记/已发报告内容时，提醒模型调用 bili_notes。"""
-        try:
-            text = (event.message_str or "").strip()
-        except Exception:
-            return
+    async def bili_tool_policy_reminder(self, event: AstrMessageEvent, request) -> None:
+        """给管理员会话注入语义路由规则；不按固定词组判断用户意图。"""
         if not self._nudge_target_ok(event):
             return
-        if _should_nudge_daily(text):
+        if getattr(request, "_bili_tool_policy_hint", False):
             return
-        explicit = _should_nudge_notes(text)
-        if not explicit and not _looks_like_report_followup(text):
-            return
-        try:
-            umo = str(event.unified_msg_origin or "")
-        except Exception:
-            umo = ""
-        latest = self._latest_report_for_umo(umo) if umo else None
-        within = self._report_followup_active(latest)
-        if not within and not explicit:
-            return
-        if getattr(request, "_bili_report_hint_injected", False) or getattr(request, "_bili_notes_nudged", False):
-            return
-        try:
-            if getattr(event, "_bili_report_hint_turn", False):
-                return
-        except Exception:
-            pass
-        setattr(request, "_bili_report_hint_injected", True)
-        setattr(request, "_bili_notes_nudged", True)
-        try:
-            setattr(event, "_bili_report_hint_turn", True)
-        except Exception:
-            pass
-        if not explicit:
-            if latest is not None and within:
-                self._append_temp_hint(request, self._report_followup_hint(latest))
-                logger.info(
-                    f"[bili] report 上下文提示注入：report_id={latest.get('report_id')} "
-                    f"umo={umo} window={within} text={text!r}"
-                )
-            return
-        date_tag = _parse_date_expression(text)
-        is_note_ref = _looks_like_note_reference(text)
-        snap_for_hint: Optional[dict] = None
-        if not is_note_ref:
-            if date_tag:
-                snap_for_hint = self._latest_report_for_day(umo, date_tag) if umo else None
-            else:
-                snap_for_hint = latest
-        rid = str(snap_for_hint.get("report_id") or "") if snap_for_hint else ""
-        _m_idx = _NOTE_INDEX_FIND_RE.search(text)
-        probe_q = ""
-        if _m_idx:
-            probe_q = _m_idx.group(0)
-        elif any(k in text for k in ("刚才那条", "刚刚那条", "上面那条", "刚说的", "那条", "那一条")):
-            probe_q = "那条"
-        else:
-            probe_q = text
-        args = []
-        if rid:
-            args.append(f'report_id="{rid}"')
-        elif date_tag:
-            args.append(f'date="{self._day_pretty(date_tag)}"')
-        if probe_q:
-            safe_q = probe_q.replace('"', "'").replace("\n", " ").strip()[:80]
-            args.append(f'query="{safe_q}"')
-        args.append("full=true")
-        hint = (
-            "\n\n【这一轮必须调用工具】用户在问学习报告/笔记里的内容。"
-            "请先调用 bili_notes（" + "，".join(args) + "）拿到结果再自然作答；"
-            "不要猜、不要说自己看不了、也不要让他发原件。"
-        )
-        if is_note_ref:
-            hint += "用户明确说的是「笔记」不是「报告」，按当天实时笔记列表查，不要套用旧报告的编号。"
-        probe_body = ""
-        try:
-            probe = self._cmd_notes(
-                probe_q,
-                full=True,
-                date=(date_tag if date_tag else ""),
-                umo=umo,
-                utterance=text,
-            )
-            if probe and not probe.startswith(("找不到", "笔记里没找到", "这份", "没有第", "没看懂日期", "还没有笔记")):
-                if "说「第 N 条」" not in probe and "没有笔记" not in probe:
-                    probe_body = probe[:2400] + ("…（已截断）" if len(probe) > 2400 else "")
-        except Exception:
-            probe_body = ""
-        if probe_body:
-            hint += "\n\n【兜底内容（仅当工具调用失败时才参考，正常情况先调用 bili_notes）】\n" + probe_body
-        self._append_temp_hint(request, hint)
-        logger.info(f"[bili] notes 提示注入：{text!r}")
-
-    @filter.on_llm_request(priority=9999)
-    async def bili_daily_reminder(self, event: AstrMessageEvent, request) -> None:
-        """用户询问汇总或全部内容时，提醒模型本轮调用 bili_daily。"""
-        try:
-            text = (event.message_str or "").strip()
-        except Exception:
-            return
-        if not self._nudge_target_ok(event):
-            return
-        if not _should_nudge_daily(text):
-            return
-        if getattr(request, "_bili_daily_nudged", False):
-            return
-        setattr(request, "_bili_daily_nudged", True)
+        setattr(request, "_bili_tool_policy_hint", True)
         self._append_temp_hint(
             request,
-            "\n\n【这一轮必须调用工具】用户在问今天的学习汇总或笔记清单，"
-            "请直接调用 bili_daily 工具（他说「全部」「都要看」就把 full 设成 true），"
-            "把工具返回的内容原样发给他，不要自己编。",
+            "\n\n【B站学习笔记/报告工具规则】只在本轮确属 B站学习笔记/学习报告话题时适用；"
+            "作业、规则、合同等其他清单不要套用，拿不准就按普通对话处理。"
+            "①用户想要今天笔记/报告的图片、截图、长图或可视化版本时，调用 bili_note_image"
+            "（只发图片，图片发出后最多补一句收尾，不要复述文字清单）；"
+            "②用户要文字内容、按关键词搜索、讲第N条，或追问刚才那份报告时，调用 bili_notes；"
+            "③用户要今天的汇报/汇总/日报时，调用 bili_daily，默认只发图片；"
+            "只有他明确说「全部/完整/列出来」才传 full=true；"
+            "④只说「笔记」或无法判断要图片还是文字时，先反问一句，不要猜编号、不要擅自选一种。",
         )
-        logger.info(f"[bili] daily 提示注入：{text!r}")
 
     # 以下是定时学习相关的方法
 
